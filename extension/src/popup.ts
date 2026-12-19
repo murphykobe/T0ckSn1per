@@ -34,6 +34,13 @@ function syncMode() {
 field('mode').onchange = syncMode
 syncMode()
 function render(run:Run) {
+  const download = document.querySelector<HTMLAnchorElement>('#export')!
+  download.hidden = !run.events?.length
+  if (run.events?.length) {
+    const data = {runner:'v3',slug:run.slug,size:run.size,release:run.release,events:run.events}
+    download.href = 'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(data))
+    download.download = 'tock-v3-' + run.release + '.json'
+  }
   if (run.history?.length) {
     document.querySelector('details')!.hidden = false
     document.querySelector('ol')!.replaceChildren(...run.history.slice().reverse().map(entry=>{

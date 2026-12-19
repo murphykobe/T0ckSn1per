@@ -1,0 +1,61 @@
+<!doctype html>
+<div data-testid="guest-selector-text"></div>
+<div id="calendar"></div><main></main>
+<aside hidden data-testid="holding-time">09:59</aside>
+<div hidden role="alert">This slot is no longer available.</div>
+<script>
+const scenario = __SCENARIO__
+const {frame, dates, mode, calendarMs, cardMs, holdMs, poll} = scenario
+document.querySelector('[data-testid=guest-selector-text]').textContent = frame.guests + ' guests'
+const make = (tag,id,text) => {
+  const el = document.createElement(tag)
+  el.dataset.testid = id
+  el.textContent = text
+  return el
+}
+function state(el, data) {
+  el.disabled = data.disabled
+  if (data.aria !== null) el.setAttribute('aria-disabled',data.aria)
+}
+function pick(day, button) {
+  document.querySelectorAll('.is-selected').forEach(b => b.classList.remove('is-selected'))
+  button.className = 'is-selected'
+  history.replaceState(null,'','?size=3&date='+day)
+  const main = document.querySelector('main')
+  main.replaceChildren()
+  setTimeout(()=>{
+    for (const card of frame.cards) {
+      const row = make('section','search-result','')
+      row.append(make('span','search-result-time',card.time))
+      if (card.button) {
+        const book = make('button','booking-card-button',card.button.label)
+        state(book,card.button)
+        if (mode==='disabled' && day===dates[0]) book.disabled=true
+        book.onclick = ()=>{
+          const clicks = JSON.parse(localStorage.clicks || '[]')
+          clicks.push([day,card.time,frame.guests])
+          localStorage.clicks = JSON.stringify(clicks)
+          setTimeout(()=>{
+            const lost = mode==='lost' && day===dates[0]
+            document.querySelector(lost?'[role=alert]':'aside').hidden=false
+          },holdMs)
+        }
+        row.append(book)
+      }
+      main.append(row)
+    }
+  },cardMs)
+}
+setTimeout(()=>{
+  const calendar = document.querySelector('#calendar')
+  calendar.className = 'ConsumerCalendar-month'
+  for (const item of frame.days) {
+    const b = make('button','consumer-calendar-day',item.date.slice(-2))
+    state(b,item)
+    b.ariaLabel = item.date + (item.suffix ? ' unavailable' : '')
+    if (poll===0 || (mode==='restock' && poll===1)) b.disabled=true
+    b.onclick = ()=>pick(item.date,b)
+    calendar.append(b)
+  }
+},calendarMs)
+</script>

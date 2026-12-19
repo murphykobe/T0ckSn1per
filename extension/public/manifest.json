@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "T0ckSn1per • Reservation assistant",
-  "version": "3.1.1",
+  "version": "3.2.0",
   "permissions": ["storage"],
   "action": { "default_popup": "popup.html", "default_title": "Reservation assistant" },
   "background": { "service_worker": "background.js", "type": "module" },

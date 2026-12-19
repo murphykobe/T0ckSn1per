@@ -1,4 +1,4 @@
-import { choose, clock, matches, searchContext, endTime, unavailableAlert, type Run, type Phase } from './core.js'
+import { choose, clock, matches, searchContext, endTime, unavailableAlert, type Run, type Phase, type TraceEvent } from './core.js'
 
 const visible = (el: HTMLElement) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible'
 const days = () => Array.from(document.querySelectorAll<HTMLButtonElement>(
@@ -28,6 +28,8 @@ async function start() {
   strip.style.cssText = 'position:fixed;bottom:14px;left:14px;z-index:2147483647;pointer-events:none;background:#103c33;color:#efffc6;padding:10px 16px;border-radius:8px;font:600 13px system-ui'
   strip.role = 'status'
   document.body.append(strip)
+  const pending:TraceEvent[] = []
+  let calendarSeen = false, checkoutSeen = false
   let busy = false, stopped = false
   let beforeBook: Set<string> | undefined
   const alerts = () => Array.from(document.querySelectorAll<HTMLElement>('[role="alert"]')).filter(visible).map(a=>a.innerText.trim())
@@ -43,7 +45,7 @@ async function start() {
     if (strip.textContent !== text) strip.textContent = text
   }
   async function step(phase:Phase, day?:string, reason?:string) {
-    const result = await chrome.runtime.sendMessage({op:'step',id:run.id,phase,day,reason})
+    const result = await chrome.runtime.sendMessage({op:'step',id:run.id,phase,day,reason,events:pending.splice(0)})
     if (result.error || stopped) throw Error('Run interrupted')
     run = result.run
     if (run.phase === 'REVIEW') {
@@ -59,6 +61,10 @@ async function start() {
       const now = Date.now()
       const age = now - run.changed
       if (run.phase === 'PENDING') {
+        if (!checkoutSeen && /\/checkout(?:\/|$)/.test(location.pathname)) {
+          checkoutSeen = true
+          pending.push({at:now,event:'CHECKOUT_REACHED',day:run.day})
+        }
         const timer = document.querySelector<HTMLElement>('[data-testid="holding-time"]')
         if (timer && visible(timer)) await step('HELD')
         else if (beforeBook && matches(run,new URL(location.href)) &&
@@ -112,6 +118,15 @@ async function start() {
           return
         }
         const buttons = waiting ? [] : days()
+        if (!waiting && (!calendarSeen || buttons.length && !pending.length)) {
+          const at = Date.now()
+          if (!calendarSeen) pending.push({at,event:'CALENDAR_READY'})
+          calendarSeen = true
+          const dates = buttons.map(b=>b.ariaLabel ?? '').filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d))
+          const last = pending.at(-1)
+          if (last?.event !== 'AVAILABLE_DATES' || last.dates?.join() !== dates.join())
+            pending.push({at,event:'AVAILABLE_DATES',dates})
+        }
         const day = choose(run,buttons.map(b => b.ariaLabel ?? '').filter(d => !run.tried?.includes(d)))
         if (!day) {
           if (run.phase === 'OBSERVING') {
@@ -137,6 +152,7 @@ async function start() {
         previousCards = target.classList.contains('is-selected') ? [] :
           Array.from(document.querySelectorAll<HTMLElement>('[data-testid="search-result"]')).filter(visible)
         target.click()
+        pending.push({at:Date.now(),event:'DATE_SELECTED',day})
         queueMicrotask(() => void tick())
         return
       }
@@ -161,6 +177,8 @@ async function start() {
           if (stopped || Date.now() >= endTime(run)) return await review('Stopped before Book')
           beforeBook = new Set(alerts())
           book.click()
+          void chrome.runtime.sendMessage({op:'trace',id:run.id,
+            events:[{at:Date.now(),event:'BOOK_CLICKED',day:run.day}]}).catch(()=>{})
         }
         queueMicrotask(() => void tick())
       }

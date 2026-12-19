@@ -11,7 +11,16 @@ export interface Plan {
   minutes?: number
 }
 export type Phase = 'ARMED' | 'RESTOCK' | 'OBSERVING' | 'SELECTING' | 'MATCHED' | 'PENDING' | 'REJECTED' | 'HELD' | 'REVIEW' | 'STOPPED'
+export interface TraceEvent {
+  at: number
+  event: string
+  day?: string
+  dates?: string[]
+  time?: string
+  reason?: string
+}
 export interface Run extends Plan {
+  events?: TraceEvent[]
   id: string
   tab: number
   phase: Phase

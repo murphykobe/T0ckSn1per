@@ -1,4 +1,4 @@
-# T0ckSn1per V3.1 · Chrome preview
+# T0ckSn1per V3.2 · Chrome preview
 
 An independent Manifest V3 extension for one Tock restaurant tab. Preferences stay in Chrome. No Python service, remote debugging or credentials are required at runtime.
 
@@ -34,3 +34,21 @@ The assistant records PENDING before clicking and never repeats Book during that
 
 - Run `../venv/bin/python tests/compare.py` after building. It alternates 12 paired dry runs in local Chromium with intercepted traffic. V2 starts at the first poll, V3 at the scheduled timestamp. Both end at match detection. It also tests delayed results, alternative dates, mismatched party size, duplicate seatings and missing hold confirmation.
 - The optional `tests/live_calendar.py`, `tests/live_results.py` and `tests/live_manual.py` scripts contact Tock. They are separate from offline tests. The first checks Taneda, the second inspects Canlis and Surrell cards, and the third runs the extension in manual mode with non-calendar clicks blocked. Dates and times are snapshots from December 2026 and will need updating as availability changes.
+
+### V3.2 traces and replay
+
+Open **Run history → Export JSON** before starting another run. Chrome keeps the latest 500 events for the current or last stopped run in session storage. An extension reload clears that session. To save V2 traces, prefix your usual Python command with `TOCK_TRACE=/tmp/tock-v2.jsonl`. Each worker appends one JSON object on exit. A process killed before exit can lose that trace.
+
+Both formats include the runner, venue slug, party size and events with Unix millisecond timestamps. They contain reservation preferences. Keep them private. No page HTML, arbitrary alert text, cookies or login fields are collected. Compare `SEARCH_STARTED`, `CALENDAR_READY`, `DATE_SELECTED`, `SLOT_MATCHED`, `BOOK_CLICKED` and `HOLD_CONFIRMED`. V2 can finish at `CHECKOUT_REACHED` if navigation wins the race against the visible timer. V3 records `PENDING` before click dispatch and reports the click afterward on a best-effort basis. A missing event does not prove that no click occurred.
+
+From `extension/` after building, run the offline suite with the project Python environment.
+
+```sh
+../venv/bin/python tests/parity.py --pairs 100 --seed 32
+```
+
+The simulator uses fresh Chromium profiles, intercepts page requests and writes `parity-report.json`. Set `--jobs 1` to reduce contention. Seed 32 controls scenario inputs. Browser scheduling and measured times vary. Both implementations receive the same scenario and alternate which goes first. Each block of 50 pairs includes one restock, one disabled first Book button, one first-slot rejection and 47 ordinary releases. The suite checks the date, time, party, click sequence and final state. A manual alternative after rejection is counted separately from a hold. Inspect per-trial events in the report before comparing median and nearest-rank P95 times.
+
+- V2 starts at the first direct worker poll and retries once immediately on failure. This skips the CLI scheduler and configured interval. V3 starts at its scheduled deadline and uses its real refresh backoff. Recovery timings therefore describe this harness only.
+- The fixture files contain three allowlisted snapshots per venue from public January 2027 searches. Only the final frame supplies calendar states and card templates. The simulator reconstructs a minimal page, reuses card templates across dates and generates delays, inventory openings, rejection alerts and timers locally. It does not reproduce server contention, anonymous session persistence, or Tock's complete page lifecycle.
+- Optional `../venv/bin/python tests/capture.py` contacts Taneda, Canlis and Surrell in a temporary browser and overwrites these snapshots. It only clicks calendar days. Review changed fixtures and adjust the hardcoded month and simulated dates before using a later release.

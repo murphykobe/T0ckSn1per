@@ -1,5 +1,7 @@
 """Run from extension/ after npm run build. All HTTP traffic is intercepted."""
 import asyncio
+import json
+from urllib.parse import unquote
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from playwright.async_api import async_playwright, expect
@@ -53,6 +55,13 @@ async def main():
                 assert await page.evaluate("Number(localStorage.clicks||0)") == int(auto)
                 popup = await ctx.new_page()
                 await popup.goto(url)
+                href = await popup.locator('#export').get_attribute('href',timeout=3000)
+                trace = json.loads(unquote(href.split(',',1)[1]))
+                assert set(trace) == {'runner','slug','size','release','events'}
+                names = [event['event'] for event in trace['events']]
+                assert 'CALENDAR_READY' in names and 'SLOT_MATCHED' in names
+                assert names.count('BOOK_CLICKED') == int(auto)
+                assert names[-1] == ('HOLD_CONFIRMED' if auto else 'SLOT_MATCHED')
                 await popup.get_by_text('Stop assistant').click(timeout=3000)
                 await page.get_by_role("status").wait_for(state="detached",timeout=3000)
                 print("PASS", "one click" if auto else "manual")
