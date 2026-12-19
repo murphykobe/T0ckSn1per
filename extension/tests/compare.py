@@ -50,8 +50,17 @@ async def run(ctx):
                 'Number(localStorage.clicks||0)+1;localStorage.booked=location.search;'
                 'document.querySelector(&quot;aside&quot;).hidden=false')
             html += '<aside data-testid="holding-time" hidden>09:59</aside>'
-        if mode=='rejected' and requests<=2:
-            html=html.replace('Number(localStorage.clicks||0)+1', '''Number(localStorage.clicks||0)+1;document.querySelector(&quot;aside&quot;).hidden=false''') + '<aside role="alert" hidden>This slot is no longer available.</aside>'
+        if mode=='rejected':
+            # Both attempts fail. The third date must be offered manually.
+            html = html.replace('aria-disabled="true" aria-label="2027-01-28"',
+                                'aria-disabled="false" aria-label="2027-01-28"')
+            html = html.replace('Number(localStorage.clicks||0)+1',
+                'Number(localStorage.clicks||0)+1;document.querySelectorAll(&quot;aside&quot;)[localStorage.clicks-1].hidden=false')
+            html += '<aside role="alert" hidden>This slot is no longer available.</aside>'
+            html += '<aside role="alert" hidden>That time is no longer available.</aside>'
+        if mode=='transient':
+            html = html.replace('data-testid="booking-card-button"', 'disabled data-testid="booking-card-button"')
+            html = html.replace('const first=', 'setTimeout(()=>document.querySelector("main button").disabled=false,60);const first=')
         if mode=='empty' and requests<=2:
             html=html.replace('aria-disabled="false"', 'aria-disabled="true"')
         if mode=='revisit' and requests<=2:
@@ -83,8 +92,11 @@ async def run(ctx):
         r=await worker.evaluate("async()=> (await chrome.storage.session.get('run')).run")
         assert r['phase']==expected, r
         if expected in ('MATCHED','HELD'):
-            assert r['day']==DAYS[2 if mode in ['fallback','rejected'] else 1],r
-        assert await page.evaluate('Number(localStorage.clicks||0)')==int(simulate_hold or mode in ['uncertain','rejected'])
+            assert r['day']==DAYS[{'fallback':2,'rejected':3}.get(mode,1)],r
+        if mode=='rejected':
+            assert r['rejected']==DAYS[1:3] and not r['auto']
+        clicks = 2 if mode=='rejected' else int(simulate_hold or mode=='uncertain')
+        assert await page.evaluate('Number(localStorage.clicks||0)')==clicks
         return r['changed']-r['release']
     samples={'v2':[],'v3':[]}
     for i in range(12):
@@ -92,10 +104,10 @@ async def run(ctx):
             samples[f.__name__].append(await f())
     for name,numbers in samples.items():
         print(name,numbers,'median',statistics.median(numbers),'ms')
-    for mode in ['empty','revisit','rejected','limited','delayed','fallback','wrong party','ambiguous','uncertain']:
+    for mode in ['transient','empty','revisit','rejected','limited','delayed','fallback','wrong party','ambiguous','uncertain']:
         requests = 0
         await page.evaluate("localStorage.clear()")
-        await v3('MATCHED' if mode in ['delayed','fallback','empty','revisit','rejected'] else 'REVIEW',mode in ['wrong party','ambiguous','uncertain','rejected'])
+        await v3('MATCHED' if mode in ['transient','delayed','fallback','empty','revisit','rejected'] else 'REVIEW',mode in ['wrong party','ambiguous','uncertain','rejected'])
         if mode in ['empty','revisit']:
             assert requests == 3,requests
         if mode=='limited':

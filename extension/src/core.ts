@@ -29,6 +29,7 @@ export interface Run extends Plan {
   reason?: string
   history?: {at:number, phase:Phase, detail:string}[]
   tried?: string[]
+  rejected?: string[]
   day?: string
   changed: number
 }
@@ -47,16 +48,18 @@ export const delayMs = (cycles = 0) => [5000,10000,20000,30000][Math.min(cycles,
 
 export function transition(r: Run, phase: Phase, day?: string, reason?:string, now = Date.now()): Run {
   if (phase !== 'STOPPED' && !next[r.phase].includes(phase)) throw Error('Run changed. Check the tab.')
-  if (phase === 'PENDING' && !r.auto) throw Error('Manual checkout only')
-  if (phase === 'SELECTING' && (!day || !choose(r, [day]) || r.tried?.includes(day))) throw Error('Invalid day')
+  if (phase === 'PENDING' && (!r.auto || !r.day || r.rejected?.includes(r.day) || (r.rejected?.length ?? 0) >= 2))
+    throw Error('Automatic attempt unavailable')
+  if (phase === 'SELECTING' && (!day || !choose(r, [day]) || r.tried?.includes(day) || r.rejected?.includes(day))) throw Error('Invalid day')
   if (['OBSERVING','RESTOCK','SELECTING','MATCHED','PENDING'].includes(phase) && now >= endTime(r)) {
     phase = 'REVIEW'
     reason = 'Monitoring window ended'
   }
   const result: Run = { ...r, phase, changed: now, reason, refreshAt:undefined }
   if (phase === 'REJECTED') {
-    result.auto = false
-    result.tried = result.day ? [...(r.tried ?? []), result.day] : r.tried
+    if (!r.day || !r.auto || r.rejected?.includes(r.day)) throw Error('Unexpected rejection')
+    result.rejected = [...(r.rejected ?? []), r.day]
+    result.auto = result.rejected.length < 2
     result.day = undefined
   }
   if (phase === 'SELECTING') result.day = day

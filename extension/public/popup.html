@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>T0ckSn1per</title><link rel="stylesheet" href="style.css"></head>
 <body>
-<header><svg viewBox="0 0 36 36" width="32" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 24h30M6 21a12 12 0 0 1 24 0M18 6V3M13 28h10"/><path d="M18 13v6l4 2"/></svg>T0ckSn1per <small>V3.2</small></header>
+<header><svg viewBox="0 0 36 36" width="32" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 24h30M6 21a12 12 0 0 1 24 0M18 6V3M13 28h10"/><path d="M18 13v6l4 2"/></svg>T0ckSn1per <small>V3.3</small></header>
 <main>
 <div id="state">IDLE</div>
 <h1 id="name">Open Tock</h1>
@@ -15,7 +15,7 @@
 <div class="row"><label>Start<select name="mode"><option value="launch">At release</option><option value="now">Restock now</option></select></label>
 <label>Watch for<select name="minutes"><option>5</option><option>10</option><option selected>15</option><option>30</option><option>60</option></select></label></div>
 <label id="schedule">Release · <span id="zone"></span><input name="release" type="datetime-local" required></label>
-<label class="check"><input type="checkbox" name="auto">Click Book once on an exact match</label>
+<label class="check"><input type="checkbox" name="auto">Click Book on an exact match and try one other date if rejected</label>
 </fieldset>
 <p id="note" role="status">Open a restaurant page on Tock to begin.</p>
 <button disabled>Arm this tab</button>

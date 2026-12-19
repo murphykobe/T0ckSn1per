@@ -8,6 +8,7 @@ function correctParty(run: Run) {
   const guest = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="guest-selector-text"]')).find(visible)
   return !guest || guest.innerText.match(/(\d+)\s+guests?\b/i)?.[1] === String(run.size)
 }
+const hasHold = () => Array.from(document.querySelectorAll<HTMLElement>('[data-testid="holding-time"]')).some(visible)
 function button(r: Run) {
   if (!matches(r,new URL(location.href)) || !correctParty(r) || !r.day) return
   const selected = days().find(b => b.classList.contains('is-selected'))
@@ -16,8 +17,9 @@ function button(r: Run) {
   const candidates = cards.filter(c => clock(c.querySelector<HTMLElement>('[data-testid="search-result-time"]')?.innerText ?? '') === r.time)
   if (candidates.length > 1) return null
   if (!candidates.length) return
-  const b = candidates[0].querySelector<HTMLButtonElement>('button[data-testid="booking-card-button"]:enabled')
-  if (b && visible(b) && b.getAttribute('aria-disabled') !== 'true' && /^book( now)?$/i.test(b.innerText.trim())) return b
+  const b = candidates[0].querySelector<HTMLButtonElement>('button[data-testid="booking-card-button"]')
+  if (b && visible(b) && /^book( now)?$/i.test(b.innerText.trim()))
+    return b.matches(':disabled') || b.getAttribute('aria-disabled') === 'true' ? 'disabled' : b
 }
 
 async function start() {
@@ -31,17 +33,21 @@ async function start() {
   const pending:TraceEvent[] = []
   let calendarSeen = false, checkoutSeen = false
   let busy = false, stopped = false
+  let disabledAt = 0, disabledWake = 0
+  const nextDay = (buttons:HTMLButtonElement[], skip?:string) =>
+    choose(run,buttons.map(b => b.ariaLabel ?? '').filter(d =>
+      d !== skip && !run.tried?.includes(d) && !run.rejected?.includes(d)))
   let beforeBook: Set<string> | undefined
   const alerts = () => Array.from(document.querySelectorAll<HTMLElement>('[role="alert"]')).filter(visible).map(a=>a.innerText.trim())
   let previousCards: HTMLElement[] = []
   const observer = new MutationObserver(() => void tick())
   let interval = 0, deadline = 0
-  function pause() { observer.disconnect(); clearInterval(interval); clearTimeout(deadline) }
+  function pause() { observer.disconnect(); clearInterval(interval); clearTimeout(deadline); clearTimeout(disabledWake) }
   chrome.runtime.onMessage.addListener(m => {
     if (m.stop === run.id) { stopped = true; pause(); strip.remove() }
   })
   function show(text:string) {
-    if (run.history?.some(h=>h.phase==='REJECTED')) text = 'Manual only · ' + text
+    if (run.rejected?.length && !run.auto) text = 'Manual only · ' + text
     if (strip.textContent !== text) strip.textContent = text
   }
   async function step(phase:Phase, day?:string, reason?:string) {
@@ -65,11 +71,14 @@ async function start() {
           checkoutSeen = true
           pending.push({at:now,event:'CHECKOUT_REACHED',day:run.day})
         }
-        const timer = document.querySelector<HTMLElement>('[data-testid="holding-time"]')
-        if (timer && visible(timer)) await step('HELD')
-        else if (beforeBook && matches(run,new URL(location.href)) &&
+        const url = new URL(location.href)
+        if (hasHold()) await step('HELD')
+        else if (beforeBook && !checkoutSeen && searchContext(run,url) === 'search' &&
+                 url.searchParams.get('date') === run.day && correctParty(run) &&
                  alerts().some(text => !beforeBook!.has(text) && unavailableAlert(text))) {
-          await step('REJECTED',undefined,'Slot unavailable · Future matches are manual')
+          beforeBook = undefined
+          await step('REJECTED',undefined,'Slot unavailable on ' + run.day)
+          queueMicrotask(() => void tick())
           return
         }
         else if (age > 12000) await step('REVIEW',undefined,'Unconfirmed Book attempt · Check cart')
@@ -91,10 +100,11 @@ async function start() {
       if (status >= 400 || /just a moment|access denied|too many requests/i.test(document.title)) {
         return await review('Access or page error · Check Tock')
       }
-      if (Array.from(document.querySelectorAll<HTMLElement>('[data-testid="holding-time"]')).some(visible)) return await review('Existing cart · Check Tock')
+      if (hasHold()) return await review('Existing cart · Check Tock')
       if (context === 'search' && !correctParty(run)) return await review('Guest count changed on page')
       if (run.phase === 'REJECTED') {
-        await step('RESTOCK', undefined, 'Book rejected · Manual only')
+        await step('RESTOCK', undefined, run.auto ? 'Trying another date' : 'Two rejections · Manual only')
+        queueMicrotask(() => void tick())
         return
       }
       if (run.phase === 'ARMED') {
@@ -127,7 +137,7 @@ async function start() {
           if (last?.event !== 'AVAILABLE_DATES' || last.dates?.join() !== dates.join())
             pending.push({at,event:'AVAILABLE_DATES',dates})
         }
-        const day = choose(run,buttons.map(b => b.ariaLabel ?? '').filter(d => !run.tried?.includes(d)))
+        const day = nextDay(buttons)
         if (!day) {
           if (run.phase === 'OBSERVING') {
             await step('RESTOCK',undefined,waiting ? 'Search closed · Reopen at next check' : run.tried?.length ? 'Dates exhausted' : 'No eligible dates')
@@ -143,6 +153,8 @@ async function start() {
           return
         }
         const target = buttons.find(b => b.ariaLabel === day)!
+        disabledAt = 0
+        clearTimeout(disabledWake)
         await step('SELECTING',day)
         if (!matches(run,new URL(location.href)) || !days().includes(target) || target.ariaLabel !== day) {
           await step('OBSERVING',undefined,'Date changed before selection')
@@ -167,6 +179,20 @@ async function start() {
         }
         if (previousCards.some(c => c.isConnected && visible(c))) return
         const book = button(run)
+        if (book === 'disabled' && new URL(location.href).searchParams.get('date') === run.day) {
+          // Give a transient loading button a short chance to enable.
+          if (!disabledAt) {
+            disabledAt = now
+            disabledWake = window.setTimeout(tick, 150)
+          } else if (now - disabledAt >= 150 && nextDay(days(),run.day)) {
+            await step('OBSERVING',undefined,'Disabled Book on ' + run.day)
+            queueMicrotask(() => void tick())
+          }
+          return
+        }
+        disabledAt = 0
+        clearTimeout(disabledWake)
+        if (book === 'disabled') return
         if (book === null) return await review('Multiple matching offerings · Choose manually')
         if (!book) return
         if (new URL(location.href).searchParams.get('date') !== run.day && run.auto) return
@@ -174,6 +200,7 @@ async function start() {
         if (run.auto) {
           await step('PENDING')
           if (new URL(location.href).searchParams.get('date') !== run.day || button(run) !== book) { await step('REVIEW'); return }
+          if (hasHold()) return await review('Existing cart · Check Tock')
           if (stopped || Date.now() >= endTime(run)) return await review('Stopped before Book')
           beforeBook = new Set(alerts())
           book.click()

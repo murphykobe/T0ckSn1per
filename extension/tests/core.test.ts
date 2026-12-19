@@ -34,7 +34,7 @@ test('no auto click in manual mode and no second claim',()=>{
   expect(()=>transition(transition(pending,'REVIEW'),'OBSERVING')).toThrow()
   expect(transition(pending,'HELD').day).toBe(r.end)
 })
-test('skip an exhausted date once, never retry after a click',()=>{
+test('skip an exhausted date once, never retry while a click is pending',()=>{
   const first=transition(transition(r,'OBSERVING'),'SELECTING',r.end)
   const retry=transition(first,'OBSERVING')
   expect(retry.tried).toEqual([r.end])
@@ -76,15 +76,22 @@ test('no restock after checkout, manual handoff or stop',()=>{
   for (const phase of ['HELD','PENDING','MATCHED','REVIEW','STOPPED'] as const)
     expect(()=>transition({...r,phase},'RESTOCK')).toThrow()
 })
-test('explicit rejection permits only manual fallback',async()=>{
+test('explicit rejection allows one distinct automatic fallback across refreshes',async()=>{
   const {unavailableAlert}=await import('../src/core')
   expect(unavailableAlert('This slot is no longer available.')).toBe(true)
   expect(unavailableAlert('Something went wrong')).toBe(false)
   const rejected=transition({...r,auto:true,phase:'PENDING',day:r.end},'REJECTED')
   const restock=transition(rejected,'RESTOCK')
-  expect(restock.tried).toEqual([r.end])
-  const hit=transition(transition(restock,'SELECTING',r.start),'MATCHED')
-  expect(()=>transition(hit,'PENDING')).toThrow()
+  expect(restock.rejected).toEqual([r.end])
+  const refreshed=transition(restock,'OBSERVING',undefined,undefined,restock.refreshAt)
+  expect(()=>transition(refreshed,'SELECTING',r.end)).toThrow()
+  const hit=transition(transition(refreshed,'SELECTING',r.start),'MATCHED')
+  const second=transition(hit,'PENDING')
+  expect(transition(second,'HELD').day).toBe(r.start)
+  const twice=transition(second,'REJECTED')
+  expect(twice.auto).toBe(false)
+  const third=transition(transition(transition(twice,'RESTOCK'),'SELECTING','2027-01-20'),'MATCHED')
+  expect(()=>transition(third,'PENDING')).toThrow()
 })
 test('a clickable calendar day marked no availability is not a candidate',()=>{
   expect(choose(r,['2027-01-31, no availability','2027-01-29'])).toBe('2027-01-29')

@@ -84,22 +84,22 @@ async def simulate(ctx, cases, rows):
                 poll = 0
                 await page.reload()
                 await page.get_by_role("status").filter(
-                    has_text="Review and book manually" if mode=="lost" else "Hold timer detected"
+                    has_text="Hold timer detected"
                 ).wait_for(timeout=15000)
                 run = await sw.evaluate("async()=> (await chrome.storage.session.get('run')).run")
                 start, events = run["release"], run["events"]
                 outcome = events[-1]["event"]
             clicks = await page.evaluate("JSON.parse(localStorage.clicks||'[]')")
-            manual = mode == "lost" and runner == "v3"
             expected = dates[1] if mode in ("disabled","lost") else dates[0]
             expected_clicks = [[expected, label, 3]]
             if mode == "lost":
-                expected_clicks = [[dates[0], label, 3]] + ([] if manual else expected_clicks)
+                expected_clicks = [[dates[0], label, 3]] + expected_clicks
             names = [e["event"] for e in events]
             correct = (clicks == expected_clicks and events[-1].get("day") == expected
-                       and outcome == ("SLOT_MATCHED" if manual else "HOLD_CONFIRMED")
+                       and outcome == "HOLD_CONFIRMED"
                        and names.count("BOOK_CLICKED") == len(clicks)
-                       and ("REJECTED" in names if manual else await page.locator("aside").is_visible()))
+                       and (mode != "lost" or runner != "v3" or "REJECTED" in names)
+                       and await page.locator("aside").is_visible())
             row = dict(trial=i, runner=runner, correct=correct, clicks=clicks,
                        duplicate=len(clicks)!=len(set(map(tuple, clicks))), outcome=outcome,
                        ms=events[-1]["at"]-start, events=events,
