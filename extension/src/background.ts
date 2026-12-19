@@ -16,7 +16,7 @@ async function handle(m: Request, tab?: number) {
   }
   await chrome.storage.session.set({run})
   await chrome.action.setBadgeText({text:run.phase === 'STOPPED' ? '' : run.phase.slice(0,4)})
-  if (m.op === 'arm' || (m.op === 'step' && run.phase === 'OBSERVING')) {
+  if (m.op === 'arm' || (m.op === 'step' && r?.phase === 'ARMED' && run.phase === 'OBSERVING')) {
     await chrome.tabs.update(run.tab, {url:search(run)})
   }
   if (run.phase === 'STOPPED') await chrome.tabs.sendMessage(run.tab, {stop:run.id}).catch(()=>{})

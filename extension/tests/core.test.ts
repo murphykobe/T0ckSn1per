@@ -34,3 +34,13 @@ test('no auto click in manual mode and no second claim',()=>{
   expect(()=>transition(transition(pending,'REVIEW'),'OBSERVING')).toThrow()
   expect(transition(pending,'HELD').day).toBe(r.end)
 })
+test('skip an exhausted date once, never retry after a click',()=>{
+  const first=transition(transition(r,'OBSERVING'),'SELECTING',r.end)
+  const retry=transition(first,'OBSERVING')
+  expect(retry.tried).toEqual([r.end])
+  expect(()=>transition(retry,'SELECTING',r.end)).toThrow()
+  const second=transition(retry,'SELECTING',r.start)
+  expect(second.day).toBe(r.start)
+  const pending=transition(transition({...second,auto:true},'MATCHED'),'PENDING')
+  expect(()=>transition(pending,'OBSERVING')).toThrow()
+})

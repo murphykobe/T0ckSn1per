@@ -4,8 +4,12 @@ const visible = (el: HTMLElement) => el.getClientRects().length > 0 && getComput
 const days = () => Array.from(document.querySelectorAll<HTMLButtonElement>(
   'button[data-testid="consumer-calendar-day"]:not(.is-out-of-month)[aria-disabled="false"]:enabled'
 )).filter(visible)
+function correctParty(run: Run) {
+  const guest = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="guest-selector-text"]')).find(visible)
+  return !guest || guest.innerText.match(/(\d+)\s+guests?\b/i)?.[1] === String(run.size)
+}
 function button(r: Run) {
-  if (!matches(r,new URL(location.href)) || !r.day) return
+  if (!matches(r,new URL(location.href)) || !correctParty(r) || !r.day) return
   const selected = days().find(b => b.classList.contains('is-selected'))
   if (selected?.ariaLabel !== r.day) return
   const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="search-result"]')).filter(visible)
@@ -24,6 +28,7 @@ async function start() {
   strip.role = 'status'
   document.body.append(strip)
   let busy = false, stopped = false
+  let previousCards: HTMLElement[] = []
   const observer = new MutationObserver(() => void tick())
   let interval = 0, deadline = 0
   function pause() { observer.disconnect(); clearInterval(interval); clearTimeout(deadline) }
@@ -73,30 +78,49 @@ async function start() {
         return
       }
       if (run.phase === 'OBSERVING') {
-        show('Watching calendar · Refresh manually for new inventory')
+        if (!correctParty(run)) { await step('REVIEW'); return }
+        show(run.tried?.length ? 'Checking alternatives · ' + run.tried.length + ' skipped' :
+             'Watching calendar · Refresh manually for new inventory')
         const buttons = days()
-        const day = choose(run,buttons.map(b => b.ariaLabel ?? ''))
-        if (!day) return
+        const day = choose(run,buttons.map(b => b.ariaLabel ?? '').filter(d => !run.tried?.includes(d)))
+        if (!day) {
+          if (run.tried?.length && age > 2000) await step('REVIEW')
+          return
+        }
         const target = buttons.find(b => b.ariaLabel === day)!
         await step('SELECTING',day)
         if (!matches(run,new URL(location.href)) || !days().includes(target) || target.ariaLabel !== day) {
           await step('REVIEW')
           return
         }
+        // Never attribute a still-visible result from the previous date to a new day.
+        previousCards = target.classList.contains('is-selected') ? [] :
+          Array.from(document.querySelectorAll<HTMLElement>('[data-testid="search-result"]')).filter(visible)
         target.click()
+        queueMicrotask(() => void tick())
         return
       }
       if (run.phase === 'SELECTING') {
         show('Checking seating · ' + run.day)
-        if (age > 10000) { await step('REVIEW'); return }
+        if (!correctParty(run)) { await step('REVIEW'); return }
+        if (age > 4000) {
+          // No Book attempt yet. Only move on if another eligible day is enabled.
+          const alternate = choose(run,days().map(b=>b.ariaLabel ?? '').filter(d=>d!==run.day && !run.tried?.includes(d)))
+          await step(alternate ? 'OBSERVING' : 'REVIEW')
+          queueMicrotask(() => void tick())
+          return
+        }
+        if (previousCards.some(c => c.isConnected && visible(c))) return
         const book = button(run)
         if (!book) return
+        if (new URL(location.href).searchParams.get('date') !== run.day && run.auto) return
         await step('MATCHED')
         if (run.auto) {
           await step('PENDING')
           if (new URL(location.href).searchParams.get('date') !== run.day || button(run) !== book) { await step('REVIEW'); return }
           book.click()
         }
+        queueMicrotask(() => void tick())
       }
     } catch {
       pause()

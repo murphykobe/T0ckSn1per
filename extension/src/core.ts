@@ -13,13 +13,14 @@ export interface Run extends Plan {
   id: string
   tab: number
   phase: Phase
+  tried?: string[]
   day?: string
   changed: number
 }
 const next: Record<Phase, Phase[]> = {
   ARMED: ['OBSERVING', 'REVIEW'],
   OBSERVING: ['SELECTING', 'REVIEW'],
-  SELECTING: ['MATCHED', 'REVIEW'],
+  SELECTING: ['MATCHED', 'OBSERVING', 'REVIEW'],
   MATCHED: ['PENDING', 'REVIEW'],
   PENDING: ['HELD', 'REVIEW'],
   REVIEW: [], HELD: [], STOPPED: []
@@ -27,7 +28,10 @@ const next: Record<Phase, Phase[]> = {
 export function transition(r: Run, phase: Phase, day?: string): Run {
   if (phase !== 'STOPPED' && !next[r.phase].includes(phase)) throw Error('Run changed. Check the tab.')
   if (phase === 'PENDING' && !r.auto) throw Error('Manual checkout only')
-  if (phase === 'SELECTING' && (!day || !choose(r, [day]))) throw Error('Invalid day')
+  if (phase === 'SELECTING' && (!day || !choose(r, [day]) || r.tried?.includes(day))) throw Error('Invalid day')
+  if (phase === 'OBSERVING' && r.phase === 'SELECTING' && r.day) {
+    return { ...r, phase, changed: Date.now(), day: undefined, tried: [...(r.tried ?? []),r.day] }
+  }
   return { ...r, phase, changed: Date.now(), day: phase === 'SELECTING' ? day : r.day }
 }
 export function validate(p: Plan) {
