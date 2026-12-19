@@ -90,3 +90,15 @@ test('a clickable calendar day marked no availability is not a candidate',()=>{
   expect(choose(r,['2027-01-31, no availability','2027-01-29'])).toBe('2027-01-29')
   expect(choose(r,['2027-01-31, no availability'])).toBeUndefined()
 })
+test('restock can wait on the same restaurant but cannot act outside the exact search', async()=>{
+  const {searchContext}=await import('../src/core')
+  const watching: Run={...r,phase:'RESTOCK'}
+  const url=(path:string)=>new URL(path,'https://www.exploretock.com')
+  expect(searchContext(watching,url('/taneda/'))).toBe('waiting')
+  expect(searchContext(watching,url('/taneda/search'))).toBe('waiting')
+  expect(searchContext(watching,url('/taneda/search?size=3'))).toBe('search')
+  expect(searchContext(watching,url('/taneda/search?size=2'))).toBe('wrong-size')
+  expect(searchContext(watching,url('/taneda/checkout/'))).toBe('other')
+  expect(searchContext(watching,url('/surrell/'))).toBe('other')
+  expect(searchContext({...watching,phase:'SELECTING'},url('/taneda/'))).toBe('closed')
+})

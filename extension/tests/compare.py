@@ -38,12 +38,18 @@ async def run(ctx):
     tab = await worker.evaluate('async () => (await chrome.tabs.query({active:true}))[0].id')
     mode = 'normal'
     requests = 0
+    simulate_hold = False
     async def intercept(route):
         nonlocal requests
         if route.request.resource_type != 'document':
             return await route.abort()
         requests += 1
         html = fixture(mode)
+        if simulate_hold:
+            html = html.replace('Number(localStorage.clicks||0)+1',
+                'Number(localStorage.clicks||0)+1;localStorage.booked=location.search;'
+                'document.querySelector(&quot;aside&quot;).hidden=false')
+            html += '<aside data-testid="holding-time" hidden>09:59</aside>'
         if mode=='rejected' and requests<=2:
             html=html.replace('Number(localStorage.clicks||0)+1', '''Number(localStorage.clicks||0)+1;document.querySelector(&quot;aside&quot;).hidden=false''') + '<aside role="alert" hidden>This slot is no longer available.</aside>'
         if mode=='empty' and requests<=2:
@@ -56,10 +62,16 @@ async def run(ctx):
         await worker.evaluate('chrome.storage.session.clear()')
         await page.goto(URL)
         task=Task(url='taneda',size='3',selectors=[Selector(dates=DAYS,exact_times=['5:30 PM'])])
-        w=DayWorker(task,task.targets[0],page,asyncio.Event(),dry_run=True)
+        w=DayWorker(task,task.targets[0],page,asyncio.Event(),dry_run=not simulate_hold)
         w.calendar_targets=task.targets
         start=time.perf_counter()
-        assert await w._poll() and w.target.date==DAYS[1]
+        hit = await w._poll()
+        if simulate_hold and mode in ('fallback', 'empty'):
+            assert not hit and not w.found_event.is_set()
+            assert await page.evaluate('Number(localStorage.clicks||0)') == 0
+            hit = await w._poll()
+        assert hit and w.target.date == DAYS[2 if mode=='fallback' else 1]
+        assert w.matched_time == '5:30 PM'
         return round((time.perf_counter()-start)*1000)
     async def v3(expected='MATCHED',auto=False):
         await worker.evaluate("""async ([tab,auto])=>chrome.storage.session.set({run:{
@@ -67,12 +79,12 @@ async def run(ctx):
           start:'2027-01-06',end:'2027-01-31',time:'17:30',later:true,
           release:Date.now()+300,changed:Date.now()}})""",[tab,auto])
         await page.goto(URL)
-        await page.get_by_text({'MATCHED':'Review and book manually','REVIEW':'Automation paused'}[expected],exact=False).wait_for(timeout=16000)
+        await page.get_by_text({'HELD':'Hold timer detected','MATCHED':'Review and book manually','REVIEW':'Automation paused'}[expected],exact=False).wait_for(timeout=16000)
         r=await worker.evaluate("async()=> (await chrome.storage.session.get('run')).run")
         assert r['phase']==expected, r
-        if expected=='MATCHED':
+        if expected in ('MATCHED','HELD'):
             assert r['day']==DAYS[2 if mode in ['fallback','rejected'] else 1],r
-        assert await page.evaluate('Number(localStorage.clicks||0)')==int(mode in ['uncertain','rejected'])
+        assert await page.evaluate('Number(localStorage.clicks||0)')==int(simulate_hold or mode in ['uncertain','rejected'])
         return r['changed']-r['release']
     samples={'v2':[],'v3':[]}
     for i in range(12):
@@ -89,6 +101,22 @@ async def run(ctx):
         if mode=='limited':
             assert requests==1
         print('PASS',mode)
+
+    # Exercise both real Book paths against intercepted documents only.
+    simulate_hold = True
+    for mode in ('normal', 'delayed', 'fallback', 'empty'):
+        day = DAYS[2 if mode == 'fallback' else 1]
+        for runner in (v2, v3):
+            requests = 0
+            await page.evaluate("localStorage.clear()")
+            if runner is v2:
+                await v2()
+            else:
+                await v3('HELD', True)
+            booked = await page.evaluate('[localStorage.clicks, localStorage.booked]')
+            assert booked == ['1', f'?date={day}&size=3'], (mode, runner.__name__, booked)
+            assert await page.get_by_test_id('holding-time').is_visible()
+        print('PASS V2 + V3 simulated hold', mode, day)
 
 async def main():
     dist=Path('dist').resolve()

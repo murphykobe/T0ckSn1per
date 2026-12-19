@@ -97,3 +97,17 @@ export function matches(p: Plan, url: URL) {
   return url.origin === 'https://www.exploretock.com' && url.pathname.replace(/\/$/,'') === '/' + p.slug + '/search'
     && url.searchParams.get('size') === String(p.size)
 }
+
+// A closing search dialog can return to the restaurant listing. Only wait
+// there for the next search. Never select a date or book from that page.
+export function searchContext(r: Run, url: URL) {
+  const path = url.pathname.replace(/\/$/, '')
+  const venue = '/' + r.slug
+  if (url.origin !== 'https://www.exploretock.com' || (path !== venue && path !== venue + '/search'))
+    return 'other'
+  const sizes = url.searchParams.getAll('size')
+  if (sizes.some(size => size !== String(r.size))) return 'wrong-size'
+  if (matches(r,url)) return 'search'
+  if (['ARMED','OBSERVING','RESTOCK'].includes(r.phase)) return 'waiting'
+  return 'closed'
+}

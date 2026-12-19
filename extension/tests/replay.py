@@ -69,6 +69,19 @@ async def main():
             assert run['immediate'] and run['minutes']==30 and run['phase']=='MATCHED'
             assert await page.evaluate('Number(localStorage.clicks||0)') == 1
             print("PASS immediate manual restock")
+            # Sold-out search disappears in the same document between checks.
+            await worker.evaluate("""async () => {
+                const {run}=await chrome.storage.session.get('run')
+                await chrome.storage.session.set({run:{...run,phase:'RESTOCK',day:null,
+                  refreshAt:Date.now()+1800,cycles:0}})
+            }""")
+            await page.goto("https://www.exploretock.com/taneda/")
+            await page.get_by_text('Reopen search in',exact=False).wait_for(timeout=1500)
+            await page.get_by_text('Review and book manually',exact=False).wait_for(timeout=5000)
+            run=await worker.evaluate("async()=> (await chrome.storage.session.get('run')).run")
+            assert run['cycles']==1 and run['phase']=='MATCHED'
+            assert await page.evaluate('Number(localStorage.clicks||0)')==1
+            print("PASS return to listing during restock")
             await ctx.close()
 
 asyncio.run(main())

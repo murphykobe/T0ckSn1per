@@ -1,4 +1,4 @@
-import { choose, clock, matches, endTime, unavailableAlert, type Run, type Phase } from './core.js'
+import { choose, clock, matches, searchContext, endTime, unavailableAlert, type Run, type Phase } from './core.js'
 
 const visible = (el: HTMLElement) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible'
 const days = () => Array.from(document.querySelectorAll<HTMLButtonElement>(
@@ -77,13 +77,16 @@ async function start() {
       }
       const review = (why:string) => step('REVIEW',undefined,why)
       if (now >= endTime(run)) return await review('Monitoring window ended')
-      if (!matches(run,new URL(location.href))) return await review('Restaurant, search or guest count changed')
+      const context = searchContext(run,new URL(location.href))
+      if (context === 'other') return await review('Left the restaurant search')
+      if (context === 'wrong-size') return await review('Guest count changed in search URL')
+      if (context === 'closed') return await review('Search closed during selection')
       const status = (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming)?.responseStatus
       if (status >= 400 || /just a moment|access denied|too many requests/i.test(document.title)) {
         return await review('Access or page error · Check Tock')
       }
       if (Array.from(document.querySelectorAll<HTMLElement>('[data-testid="holding-time"]')).some(visible)) return await review('Existing cart · Check Tock')
-      if (!correctParty(run)) return await review('Guest count changed')
+      if (context === 'search' && !correctParty(run)) return await review('Guest count changed on page')
       if (run.phase === 'REJECTED') {
         await step('RESTOCK', undefined, 'Book rejected · Manual only')
         return
@@ -95,26 +98,28 @@ async function start() {
           show('Refreshing availability…')
           await step('OBSERVING')
         } else {
-          const ready = document.querySelector('[data-testid="consumer-calendar-day"]')
+          const ready = context === 'search' && document.querySelector('[data-testid="consumer-calendar-day"]')
           show((ready ? 'Calendar ready' : 'Check calendar') + ' · ' + Math.floor(left/60) + 'm ' + left%60 + 's')
         }
         return
       }
       if (run.phase === 'OBSERVING' || run.phase === 'RESTOCK') {
         const calendar = document.querySelector('[data-testid="consumer-calendar-day"]')
-        if (!calendar) {
+        const waiting = context === 'waiting'
+        if (!waiting && !calendar) {
           show('Waiting for calendar…')
           if (age > 15000) await review('Calendar missing · Check Tock')
           return
         }
-        const buttons = days()
+        const buttons = waiting ? [] : days()
         const day = choose(run,buttons.map(b => b.ariaLabel ?? '').filter(d => !run.tried?.includes(d)))
         if (!day) {
           if (run.phase === 'OBSERVING') {
-            await step('RESTOCK',undefined,run.tried?.length ? 'Dates exhausted' : 'No eligible dates')
+            await step('RESTOCK',undefined,waiting ? 'Search closed · Reopen at next check' : run.tried?.length ? 'Dates exhausted' : 'No eligible dates')
           }
           const left = Math.ceil(((run.refreshAt ?? now) - Date.now())/1000)
-          show('Restock · Check ' + ((run.cycles ?? 0) + 1) + ' · Refresh in ' + Math.max(0,left) + 's')
+          show('Restock · Check ' + ((run.cycles ?? 0) + 1) +
+               (waiting ? ' · Reopen search in ' : ' · Refresh in ') + Math.max(0,left) + 's')
           if (left <= 0) {
             pause()
             show('Refreshing availability…')
