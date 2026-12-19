@@ -7,45 +7,81 @@ export interface Plan {
   release: number
   later: boolean
   auto: boolean
+  immediate?: boolean
+  minutes?: number
 }
-export type Phase = 'ARMED' | 'OBSERVING' | 'SELECTING' | 'MATCHED' | 'PENDING' | 'HELD' | 'REVIEW' | 'STOPPED'
+export type Phase = 'ARMED' | 'RESTOCK' | 'OBSERVING' | 'SELECTING' | 'MATCHED' | 'PENDING' | 'REJECTED' | 'HELD' | 'REVIEW' | 'STOPPED'
 export interface Run extends Plan {
   id: string
   tab: number
   phase: Phase
+  cycles?: number
+  refreshAt?: number
+  reason?: string
+  history?: {at:number, phase:Phase, detail:string}[]
   tried?: string[]
   day?: string
   changed: number
 }
 const next: Record<Phase, Phase[]> = {
   ARMED: ['OBSERVING', 'REVIEW'],
-  OBSERVING: ['SELECTING', 'REVIEW'],
+  RESTOCK: ['OBSERVING','SELECTING','REVIEW'],
+  OBSERVING: ['SELECTING', 'RESTOCK', 'REVIEW'],
   SELECTING: ['MATCHED', 'OBSERVING', 'REVIEW'],
   MATCHED: ['PENDING', 'REVIEW'],
-  PENDING: ['HELD', 'REVIEW'],
+  PENDING: ['HELD', 'REJECTED', 'REVIEW'],
+  REJECTED: ['RESTOCK','REVIEW'],
   REVIEW: [], HELD: [], STOPPED: []
 }
-export function transition(r: Run, phase: Phase, day?: string): Run {
+export const endTime = (r: Run) => r.release + (r.minutes ?? 10) * 60000
+export const delayMs = (cycles = 0) => [5000,10000,20000,30000][Math.min(cycles,3)]
+
+export function transition(r: Run, phase: Phase, day?: string, reason?:string, now = Date.now()): Run {
   if (phase !== 'STOPPED' && !next[r.phase].includes(phase)) throw Error('Run changed. Check the tab.')
   if (phase === 'PENDING' && !r.auto) throw Error('Manual checkout only')
   if (phase === 'SELECTING' && (!day || !choose(r, [day]) || r.tried?.includes(day))) throw Error('Invalid day')
-  if (phase === 'OBSERVING' && r.phase === 'SELECTING' && r.day) {
-    return { ...r, phase, changed: Date.now(), day: undefined, tried: [...(r.tried ?? []),r.day] }
+  if (['OBSERVING','RESTOCK','SELECTING','MATCHED','PENDING'].includes(phase) && now >= endTime(r)) {
+    phase = 'REVIEW'
+    reason = 'Monitoring window ended'
   }
-  return { ...r, phase, changed: Date.now(), day: phase === 'SELECTING' ? day : r.day }
+  const result: Run = { ...r, phase, changed: now, reason, refreshAt:undefined }
+  if (phase === 'REJECTED') {
+    result.auto = false
+    result.tried = result.day ? [...(r.tried ?? []), result.day] : r.tried
+    result.day = undefined
+  }
+  if (phase === 'SELECTING') result.day = day
+  if (phase === 'OBSERVING' && r.phase === 'SELECTING' && r.day) {
+    result.day = undefined
+    result.tried = [...(r.tried ?? []),r.day]
+  }
+  if (phase === 'RESTOCK') result.refreshAt = now + delayMs(r.cycles)
+  if (phase === 'OBSERVING' && r.phase === 'RESTOCK') {
+    if (!r.refreshAt || now < r.refreshAt) throw Error('Refresh not due')
+    result.tried = []
+    result.day = undefined
+    result.cycles = (r.cycles ?? 0) + 1
+  }
+  result.history = [...(r.history ?? []), {at:now,phase,detail:reason ?? result.day ?? ''}].slice(-100)
+  return result
 }
 export function validate(p: Plan) {
+  if (p.minutes !== undefined && ![5,10,15,30,60].includes(p.minutes)) throw Error('Invalid duration')
   if (!/^[a-z0-9_-]+$/i.test(p.slug) || !Number.isInteger(p.size) || p.size < 1 || p.size > 99)
     throw Error('Check restaurant and guest count.')
   if (![p.start,p.end].every(d => /^\d{4}-\d\d-\d\d$/.test(d) && new Date(d).toISOString().startsWith(d))
       || p.start > p.end || p.start.slice(0,7) !== p.end.slice(0,7))
     throw Error('Choose an ordered range within one month.')
-  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(p.time) || !Number.isFinite(p.release) || p.release <= Date.now())
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(p.time) || !Number.isFinite(p.release) || (!p.immediate && p.release <= Date.now()))
     throw Error('Choose a seating and a future release.')
 }
 export function choose(p: Plan, days: string[]) {
   const eligible = days.filter(d => /^\d{4}-\d\d-\d\d$/.test(d) && d >= p.start && d <= p.end).sort()
   return eligible.at(p.later ? -1 : 0)
+}
+// A generic error or timeout cannot establish that the cart was rejected.
+export function unavailableAlert(text: string) {
+  return /^(?:this|that|the selected) (?:time slot|slot|reservation|time) is no longer available[.!]?$/i.test(text.trim())
 }
 export function clock(label: string) {
   const m = label.trim().match(/^(0?[1-9]|1[012]):([0-5]\d)\s*([ap])m$/i)

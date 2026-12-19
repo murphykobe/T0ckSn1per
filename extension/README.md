@@ -1,4 +1,4 @@
-# T0ckSn1per V3 · Chrome preview
+# T0ckSn1per V3.1 · Chrome preview
 
 An independent Manifest V3 extension for one Tock restaurant tab. Preferences stay in Chrome. No Python service, remote debugging or credentials are required at runtime.
 
@@ -9,10 +9,15 @@ From this directory with a current Node.js LTS and npm, run `npm ci` and `npm ru
 ## First run
 
 1. Open the restaurant on `https://www.exploretock.com`. Check the restaurant name in the toolbar popup.
-2. Choose the party size, exact seating in restaurant time, inclusive date range within a single month, and release date and time in the computer's displayed timezone.
-3. Keep **Click Book** unchecked for a manual handoff. **Arm this tab** navigates the tab to the search page immediately. Keep Chrome open, the tab visible and the machine awake. Do not run another assistant on the same account.
-4. At release the assistant refreshes search once. It watches rendered calendar changes for up to ten minutes. If the site does not update on its own, refresh manually while observing. The assistant chooses the first eligible enabled day in preference order. If no unique matching button is ready after four seconds, the assistant can select another eligible day. It skips tried dates for the rest of the run. After a Book attempt there are no automatic retries.
-5. Review the date, time, party, experience, price and terms before paying yourself. **Stop assistant** ends observation without canceling a cart. Stop before rearming, including after closing a tab.
+2. Choose guest count, exact seating in restaurant time, and a date range within one calendar month. Choose **At release** for a scheduled launch in the displayed timezone or **Restock now** for immediate monitoring. Set the watch duration to 5, 10, 15 (default), 30 or 60 minutes.
+3. Keep **Click Book** unchecked for manual handoff. Arming opens the search in the same tab. Keep it visible and your machine awake.
+4. For a scheduled launch, the assistant refreshes the search at release. Both modes inspect enabled dates in preference order and allow four seconds for a unique matching seating before checking alternatives. Dates marked “no availability” are skipped.
+5. If there are no candidates left, **RESTOCK** watches for changes while counting down to another page load. Consecutive waits are 5, 10, 20, then 30 seconds until the original deadline. These are application defaults, not Tock-approved rate limits. A fresh search resets the skipped dates. The assistant pauses on page-level HTTP errors, recognized verification pages, missing calendars or inconsistent guest counts. It cannot see every background request error.
+6. Review the date, time, party, experience, price and terms before paying yourself. **Stop assistant** ends observation without canceling a cart. Stop before rearming. The popup shows the last 100 transitions for the current or most recently stopped run in this browser session.
+
+### After Book
+
+The assistant records PENDING before clicking and never repeats Book during that run. A newly displayed alert matching a narrow “slot is no longer available” pattern on the same search returns to monitoring in **manual-only** mode. Those rejection messages are simulated test cases, not verified live wording. A visible hold timer stops monitoring. Missing confirmation after 12 seconds pauses for manual review. The watch deadline never extends on refresh.
 
 ## Limits and safeguards
 

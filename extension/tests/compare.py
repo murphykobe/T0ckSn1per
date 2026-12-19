@@ -37,7 +37,21 @@ async def run(ctx):
     page = ctx.pages[0]
     tab = await worker.evaluate('async () => (await chrome.tabs.query({active:true}))[0].id')
     mode = 'normal'
-    await ctx.route('**/*',lambda route:route.fulfill(content_type='text/html',body=fixture(mode)))
+    requests = 0
+    async def intercept(route):
+        nonlocal requests
+        if route.request.resource_type != 'document':
+            return await route.abort()
+        requests += 1
+        html = fixture(mode)
+        if mode=='rejected' and requests<=2:
+            html=html.replace('Number(localStorage.clicks||0)+1', '''Number(localStorage.clicks||0)+1;document.querySelector(&quot;aside&quot;).hidden=false''') + '<aside role="alert" hidden>This slot is no longer available.</aside>'
+        if mode=='empty' and requests<=2:
+            html=html.replace('aria-disabled="false"', 'aria-disabled="true"')
+        if mode=='revisit' and requests<=2:
+            html=html.replace('5:30 PM','6:30 PM').replace('aria-disabled="false" aria-label="2027-01-29"', 'aria-disabled="true" aria-label="2027-01-29"')
+        await route.fulfill(status=429 if mode=='limited' else 200,content_type='text/html',body=html)
+    await ctx.route('**/*',intercept)
     async def v2():
         await worker.evaluate('chrome.storage.session.clear()')
         await page.goto(URL)
@@ -57,8 +71,8 @@ async def run(ctx):
         r=await worker.evaluate("async()=> (await chrome.storage.session.get('run')).run")
         assert r['phase']==expected, r
         if expected=='MATCHED':
-            assert r['day']==DAYS[2 if mode=='fallback' else 1],r
-        assert await page.evaluate('Number(localStorage.clicks||0)')==int(mode=='uncertain')
+            assert r['day']==DAYS[2 if mode in ['fallback','rejected'] else 1],r
+        assert await page.evaluate('Number(localStorage.clicks||0)')==int(mode in ['uncertain','rejected'])
         return r['changed']-r['release']
     samples={'v2':[],'v3':[]}
     for i in range(12):
@@ -66,8 +80,14 @@ async def run(ctx):
             samples[f.__name__].append(await f())
     for name,numbers in samples.items():
         print(name,numbers,'median',statistics.median(numbers),'ms')
-    for mode in ['delayed','fallback','wrong party','ambiguous','uncertain']:
-        await v3('MATCHED' if mode in ['delayed','fallback'] else 'REVIEW',mode in ['wrong party','ambiguous','uncertain'])
+    for mode in ['empty','revisit','rejected','limited','delayed','fallback','wrong party','ambiguous','uncertain']:
+        requests = 0
+        await page.evaluate("localStorage.clear()")
+        await v3('MATCHED' if mode in ['delayed','fallback','empty','revisit','rejected'] else 'REVIEW',mode in ['wrong party','ambiguous','uncertain','rejected'])
+        if mode in ['empty','revisit']:
+            assert requests == 3,requests
+        if mode=='limited':
+            assert requests==1
         print('PASS',mode)
 
 async def main():

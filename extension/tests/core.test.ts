@@ -44,3 +44,49 @@ test('skip an exhausted date once, never retry after a click',()=>{
   const pending=transition(transition({...second,auto:true},'MATCHED'),'PENDING')
   expect(()=>transition(pending,'OBSERVING')).toThrow()
 })
+
+test('backoff is bounded and first refresh resets exhausted dates',()=>{
+  let state = transition(transition(transition(r,'OBSERVING'),'SELECTING',r.end),'OBSERVING')
+  let now = r.release
+  for (const delay of [5000,10000,20000,30000,30000]) {
+    state=transition(state,'RESTOCK',undefined,'Empty',now)
+    expect(state.refreshAt).toBe(now+delay)
+    now += delay
+    expect(()=>transition(state,'OBSERVING',undefined,undefined,now-1)).toThrow()
+    state=transition(state,'OBSERVING',undefined,undefined,now)
+    expect(state.tried).toEqual([])
+  }
+  expect(transition(state,'SELECTING',r.end).day).toBe(r.end)
+  expect(state.cycles).toBe(5)
+})
+test('stock appearing during cooldown can be selected immediately',()=>{
+  const wait=transition(transition(r,'OBSERVING'),'RESTOCK')
+  const hit=transition(wait,'SELECTING',r.start)
+  expect(hit.refreshAt).toBeUndefined()
+  expect(hit.phase).toBe('SELECTING')
+})
+test('expiry prevents another reload and a pending click',()=>{
+  const wait=transition(transition(r,'OBSERVING'),'RESTOCK')
+  const deadline=r.release+600000
+  expect(transition(wait,'OBSERVING',undefined,undefined,deadline).phase).toBe('REVIEW')
+  const ready=transition(transition(wait,'SELECTING',r.start),'MATCHED')
+  expect(transition({...ready,auto:true},'PENDING',undefined,undefined,deadline).phase).toBe('REVIEW')
+})
+test('no restock after checkout, manual handoff or stop',()=>{
+  for (const phase of ['HELD','PENDING','MATCHED','REVIEW','STOPPED'] as const)
+    expect(()=>transition({...r,phase},'RESTOCK')).toThrow()
+})
+test('explicit rejection permits only manual fallback',async()=>{
+  const {unavailableAlert}=await import('../src/core')
+  expect(unavailableAlert('This slot is no longer available.')).toBe(true)
+  expect(unavailableAlert('Something went wrong')).toBe(false)
+  const rejected=transition({...r,auto:true,phase:'PENDING',day:r.end},'REJECTED')
+  const restock=transition(rejected,'RESTOCK')
+  expect(restock.tried).toEqual([r.end])
+  const hit=transition(transition(restock,'SELECTING',r.start),'MATCHED')
+  expect(()=>transition(hit,'PENDING')).toThrow()
+})
+test('a clickable calendar day marked no availability is not a candidate',()=>{
+  expect(choose(r,['2027-01-31, no availability','2027-01-29'])).toBe('2027-01-29')
+  expect(choose(r,['2027-01-31, no availability'])).toBeUndefined()
+})

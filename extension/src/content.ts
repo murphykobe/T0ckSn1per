@@ -1,4 +1,4 @@
-import { choose, clock, matches, type Run, type Phase } from './core.js'
+import { choose, clock, matches, endTime, unavailableAlert, type Run, type Phase } from './core.js'
 
 const visible = (el: HTMLElement) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible'
 const days = () => Array.from(document.querySelectorAll<HTMLButtonElement>(
@@ -14,7 +14,8 @@ function button(r: Run) {
   if (selected?.ariaLabel !== r.day) return
   const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="search-result"]')).filter(visible)
   const candidates = cards.filter(c => clock(c.querySelector<HTMLElement>('[data-testid="search-result-time"]')?.innerText ?? '') === r.time)
-  if (candidates.length !== 1) return
+  if (candidates.length > 1) return null
+  if (!candidates.length) return
   const b = candidates[0].querySelector<HTMLButtonElement>('button[data-testid="booking-card-button"]:enabled')
   if (b && visible(b) && b.getAttribute('aria-disabled') !== 'true' && /^book( now)?$/i.test(b.innerText.trim())) return b
 }
@@ -28,6 +29,8 @@ async function start() {
   strip.role = 'status'
   document.body.append(strip)
   let busy = false, stopped = false
+  let beforeBook: Set<string> | undefined
+  const alerts = () => Array.from(document.querySelectorAll<HTMLElement>('[role="alert"]')).filter(visible).map(a=>a.innerText.trim())
   let previousCards: HTMLElement[] = []
   const observer = new MutationObserver(() => void tick())
   let interval = 0, deadline = 0
@@ -36,12 +39,18 @@ async function start() {
     if (m.stop === run.id) { stopped = true; pause(); strip.remove() }
   })
   function show(text:string) {
+    if (run.history?.some(h=>h.phase==='REJECTED')) text = 'Manual only · ' + text
     if (strip.textContent !== text) strip.textContent = text
   }
-  async function step(phase:Phase, day?:string) {
-    const result = await chrome.runtime.sendMessage({op:'step',id:run.id,phase,day})
+  async function step(phase:Phase, day?:string, reason?:string) {
+    const result = await chrome.runtime.sendMessage({op:'step',id:run.id,phase,day,reason})
     if (result.error || stopped) throw Error('Run interrupted')
     run = result.run
+    if (run.phase === 'REVIEW') {
+      pause()
+      show('Automation paused · ' + (run.reason ?? 'Check the page'))
+      if (phase !== 'REVIEW') throw Error('Expired')
+    }
   }
   async function tick() {
     if (busy || stopped) return
@@ -52,17 +61,31 @@ async function start() {
       if (run.phase === 'PENDING') {
         const timer = document.querySelector<HTMLElement>('[data-testid="holding-time"]')
         if (timer && visible(timer)) await step('HELD')
-        else if (age > 12000) await step('REVIEW')
+        else if (beforeBook && matches(run,new URL(location.href)) &&
+                 alerts().some(text => !beforeBook!.has(text) && unavailableAlert(text))) {
+          await step('REJECTED',undefined,'Slot unavailable · Future matches are manual')
+          return
+        }
+        else if (age > 12000) await step('REVIEW',undefined,'Unconfirmed Book attempt · Check cart')
         else { show('Checking for a hold…'); return }
       }
       if (['HELD','REVIEW','MATCHED'].includes(run.phase)) {
         pause()
         show(run.phase === 'HELD' ? 'Hold timer detected · Finish checkout' :
-             run.phase === 'MATCHED' ? 'Match · ' + run.day + ' · Review and book manually' : 'Check this tab · Automation paused')
+             run.phase === 'MATCHED' ? 'Match · ' + run.day + ' · Review and book manually' : 'Automation paused · ' + (run.reason ?? 'Check the page'))
         return
       }
-      if (!matches(run,new URL(location.href)) || now > run.release + 600000) {
-        await step('REVIEW')
+      const review = (why:string) => step('REVIEW',undefined,why)
+      if (now >= endTime(run)) return await review('Monitoring window ended')
+      if (!matches(run,new URL(location.href))) return await review('Restaurant, search or guest count changed')
+      const status = (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming)?.responseStatus
+      if (status >= 400 || /just a moment|access denied|too many requests/i.test(document.title)) {
+        return await review('Access or page error · Check Tock')
+      }
+      if (Array.from(document.querySelectorAll<HTMLElement>('[data-testid="holding-time"]')).some(visible)) return await review('Existing cart · Check Tock')
+      if (!correctParty(run)) return await review('Guest count changed')
+      if (run.phase === 'REJECTED') {
+        await step('RESTOCK', undefined, 'Book rejected · Manual only')
         return
       }
       if (run.phase === 'ARMED') {
@@ -77,20 +100,32 @@ async function start() {
         }
         return
       }
-      if (run.phase === 'OBSERVING') {
-        if (!correctParty(run)) { await step('REVIEW'); return }
-        show(run.tried?.length ? 'Checking alternatives · ' + run.tried.length + ' skipped' :
-             'Watching calendar · Refresh manually for new inventory')
+      if (run.phase === 'OBSERVING' || run.phase === 'RESTOCK') {
+        const calendar = document.querySelector('[data-testid="consumer-calendar-day"]')
+        if (!calendar) {
+          show('Waiting for calendar…')
+          if (age > 15000) await review('Calendar missing · Check Tock')
+          return
+        }
         const buttons = days()
         const day = choose(run,buttons.map(b => b.ariaLabel ?? '').filter(d => !run.tried?.includes(d)))
         if (!day) {
-          if (run.tried?.length && age > 2000) await step('REVIEW')
+          if (run.phase === 'OBSERVING') {
+            await step('RESTOCK',undefined,run.tried?.length ? 'Dates exhausted' : 'No eligible dates')
+          }
+          const left = Math.ceil(((run.refreshAt ?? now) - Date.now())/1000)
+          show('Restock · Check ' + ((run.cycles ?? 0) + 1) + ' · Refresh in ' + Math.max(0,left) + 's')
+          if (left <= 0) {
+            pause()
+            show('Refreshing availability…')
+            await step('OBSERVING')
+          }
           return
         }
         const target = buttons.find(b => b.ariaLabel === day)!
         await step('SELECTING',day)
         if (!matches(run,new URL(location.href)) || !days().includes(target) || target.ariaLabel !== day) {
-          await step('REVIEW')
+          await step('OBSERVING',undefined,'Date changed before selection')
           return
         }
         // Never attribute a still-visible result from the previous date to a new day.
@@ -102,29 +137,31 @@ async function start() {
       }
       if (run.phase === 'SELECTING') {
         show('Checking seating · ' + run.day)
-        if (!correctParty(run)) { await step('REVIEW'); return }
-        if (age > 4000) {
-          // No Book attempt yet. Only move on if another eligible day is enabled.
-          const alternate = choose(run,days().map(b=>b.ariaLabel ?? '').filter(d=>d!==run.day && !run.tried?.includes(d)))
-          await step(alternate ? 'OBSERVING' : 'REVIEW')
+
+        if (age > 4000 || !days().some(b => b.ariaLabel === run.day)) {
+          // Exhausted dates are excluded only until the next fresh calendar.
+          await step('OBSERVING', undefined, 'No unique seating on ' + run.day)
           queueMicrotask(() => void tick())
           return
         }
         if (previousCards.some(c => c.isConnected && visible(c))) return
         const book = button(run)
+        if (book === null) return await review('Multiple matching offerings · Choose manually')
         if (!book) return
         if (new URL(location.href).searchParams.get('date') !== run.day && run.auto) return
         await step('MATCHED')
         if (run.auto) {
           await step('PENDING')
           if (new URL(location.href).searchParams.get('date') !== run.day || button(run) !== book) { await step('REVIEW'); return }
+          if (stopped || Date.now() >= endTime(run)) return await review('Stopped before Book')
+          beforeBook = new Set(alerts())
           book.click()
         }
         queueMicrotask(() => void tick())
       }
     } catch {
       pause()
-      show('Run interrupted · Check extension')
+      if (run.phase !== 'REVIEW') show('Run interrupted · Check extension')
     } finally { busy = false }
   }
   observer.observe(document.body,{childList:true,subtree:true,attributes:true,characterData:true})

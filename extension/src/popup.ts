@@ -18,26 +18,52 @@ if (slug || active) {
   if (plan) {
     for (const k of ['size','start','end','time'] as const) field(k).value = String(plan[k])
     field('order').value = plan.later ? 'later':'earlier'
+    field('mode').value = plan.immediate ? 'now' : 'launch'
+    field('minutes').value = String(plan.minutes ?? 15)
     field('auto').checked = !!active?.auto
     if (active || plan.release > Date.now()) field('release').value = local(plan.release)
   }
-  note.textContent = 'One month per run. Arming opens search in this tab. Keep it visible. Payment is manual.'
+  note.textContent = 'Missed dates refresh after 5–30s. Keep this tab visible. Payment stays manual.'
 }
-if (active) {
-  document.querySelector('#state')!.textContent = active.phase
+function syncMode() {
+  const now = field('mode').value === 'now'
+  field('release').disabled = now
+  document.querySelector<HTMLElement>('#schedule')!.hidden = now
+  if (!active) submit.textContent = now ? 'Start restock watch' : 'Arm this tab'
+}
+field('mode').onchange = syncMode
+syncMode()
+function render(run:Run) {
+  if (run.history?.length) {
+    document.querySelector('details')!.hidden = false
+    document.querySelector('ol')!.replaceChildren(...run.history.slice().reverse().map(entry=>{
+      const item = document.createElement('li')
+      item.textContent = [new Date(entry.at).toLocaleTimeString(),entry.phase,entry.detail].join(' ')
+      return item
+    }))
+  }
+  if (run.phase === 'STOPPED') return
+  document.querySelector('#state')!.textContent = run.phase
+  field('auto').checked = run.auto
   submit.textContent = 'Stop assistant'
-  note.textContent = (active.day ? active.day + ' · ' : '') + 'Keep the original tab open. Stopping won’t cancel a hold.'
-  chrome.storage.onChanged.addListener((changes,area) => {
-    if (area === 'session' && changes.run) location.reload()
-  })
+  const refresh = run.refreshAt ? 'Next check ' + new Date(run.refreshAt).toLocaleTimeString() : ''
+  note.textContent = [run.reason,run.day,refresh,'Refreshes ' + (run.cycles ?? 0)].filter(Boolean).join(' · ')
 }
+if (run) render(run)
+chrome.storage.onChanged.addListener((changes,area) => {
+  if (submit.disabled || area !== 'session' || !changes.run) return
+  const updated = changes.run.newValue as Run
+  if (updated?.id !== active?.id || updated?.phase === 'STOPPED') location.reload()
+  else if (updated) render(updated)
+})
 form.onsubmit = async event => {
   event.preventDefault()
   submit.disabled = true
   try {
     const p: Plan = {slug,size:+field('size').value,start:field('start').value,end:field('end').value,
       time:field('time').value,later:field('order').value==='later',auto:field('auto').checked,
-      release:new Date(field('release').value).getTime()}
+      immediate:field('mode').value==='now',minutes:+field('minutes').value,
+      release:field('mode').value==='now' ? Date.now() : new Date(field('release').value).getTime()}
     if (!active) validate(p)
     const reply = await chrome.runtime.sendMessage(active ? {op:'stop',id:active.id} : {op:'arm',tab:tab.id,plan:p})
     if (reply.error) throw Error(reply.error)

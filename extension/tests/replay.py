@@ -58,6 +58,17 @@ async def main():
                 print("PASS", "one click" if auto else "manual")
                 popup = await ctx.new_page()
                 await page.bring_to_front()
+            await popup.goto(url)
+            await popup.select_option('[name=mode]', 'now')
+            await popup.select_option('[name=minutes]', '30')
+            await expect(popup.locator('[name=release]')).to_be_hidden()
+            await expect(popup.locator('[name=auto]')).not_to_be_checked()
+            await popup.get_by_text('Start restock watch').click()
+            await page.get_by_text('Review and book manually',exact=False).wait_for(timeout=5000)
+            run = await worker.evaluate("async()=> (await chrome.storage.session.get('run')).run")
+            assert run['immediate'] and run['minutes']==30 and run['phase']=='MATCHED'
+            assert await page.evaluate('Number(localStorage.clicks||0)') == 1
+            print("PASS immediate manual restock")
             await ctx.close()
 
 asyncio.run(main())

@@ -16,3 +16,12 @@ p{font-size:12px;color:#476259;line-height:1.45;border-top:1px dashed #b8c5ba;pa
 button{width:100%;padding:13px;font:600 14px system-ui;border:none;border-radius:8px;background:#103c33;color:#efffc6;cursor:pointer}
 button:hover{background:#235d50}
 button:disabled{opacity:.45;cursor:default}
+
+main{padding:14px 20px}
+h1{margin-bottom:12px}
+fieldset{gap:9px}
+p{margin:10px 0;padding-top:8px}
+details{margin-top:10px;font-size:12px}
+summary{cursor:pointer;font-weight:600}
+ol{padding:0;list-style:none;font:11px/1.6 ui-monospace,monospace;max-height:150px;overflow:auto}
+[hidden]{display:none}
