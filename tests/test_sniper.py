@@ -242,7 +242,7 @@ class TestTryTime:
         # After clicking, URL stays on search page (cart add failed)
         page.url = "https://www.exploretock.com/alinea/search?date=2026-03-15"
         page.wait_for_url = AsyncMock(side_effect=PWTimeout("timeout"))
-        # No holding-time element, no "Complete your reservation" text
+        page.wait_for_selector.side_effect = [None, PWTimeout("no timer")]
         page.query_selector = AsyncMock(return_value=None)
 
         worker = _make_worker(page=page)
@@ -997,8 +997,8 @@ async def test_snipe_all_forwards_monitoring_kwargs():
 
 class TestPollWithNextData:
     @pytest.mark.asyncio
-    async def test_poll_skips_dom_when_next_data_has_no_matching_slots(self):
-        """__NEXT_DATA__ returns slots but none in window -> _try_day NOT called, returns False."""
+    async def test_poll_checks_dom_when_next_data_has_no_matching_slots(self):
+        """Out-of-window metadata must not suppress rendered results."""
         page = AsyncMock()
         page.goto = AsyncMock()
         # __NEXT_DATA__ returns slots outside the 5:00 PM - 9:30 PM window
@@ -1021,7 +1021,7 @@ class TestPollWithNextData:
         result = await worker._poll()
 
         assert result is False
-        worker._try_day.assert_not_awaited()
+        worker._try_day.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_poll_proceeds_to_dom_when_next_data_has_matching_slot(self):
@@ -1149,3 +1149,35 @@ class TestAnySlotInWindow:
     def test_unparseable_mixed_with_valid(self):
         worker = _make_worker()
         assert worker._any_slot_in_window(["garbage", "7:00 PM"]) is True
+
+
+async def test_handoff_outlives_worker_shutdown(task, target):
+    import sniper
+    page = AsyncMock()
+    page.is_closed = MagicMock(return_value=False)
+    worker = DayWorker(task, target, page, asyncio.Event())
+    worker._poll = AsyncMock(return_value=True)
+    background = asyncio.create_task(worker.run())
+    await sniper._wait_for_worker_outcome(task.url, worker.found_event, [background], 1, None)
+    assert background.done()
+    with patch("sniper.notify_user"):
+        await sniper._handoff(worker)
+    page.wait_for_event.assert_awaited_once_with("close", timeout=600000)
+
+
+async def test_one_checkout_across_workers(task, target):
+    event = asyncio.Event()
+    lock = asyncio.Lock()
+    slots = [_make_slot_element("07:45 pm") for _ in range(2)]
+    workers = [DayWorker(task, target, _make_page([slot]), event) for slot in slots]
+    for worker in workers:
+        worker.checkout_lock = lock
+    results = await asyncio.gather(*(w._try_time() for w in workers))
+    assert sum(results) == 1
+    assert sum(slot.click.await_count for slot in slots) == 1
+
+
+def test_exact_time_normalization():
+    target = Target("2027-01-31", "5:30 PM", "5:30 PM", "5:30 PM")
+    assert target.matches_time("05:30\u202fpm")
+    assert not target.matches_time("05:30 AM")

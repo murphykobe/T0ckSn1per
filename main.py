@@ -53,7 +53,9 @@ def _print_results(results: list, json_mode: bool) -> None:
         print(_json.dumps(output))
     else:
         for r in results:
-            if r["status"] == "success":
+            if r.get("checkout_url") == "(dry-run)":
+                print(f"DRY RUN — {r['restaurant']} {r['date']} {r['time']} matched. Nothing booked.")
+            elif r["status"] == "success":
                 print(
                     f"\n{'='*60}\n"
                     f"  SLOT SECURED — complete checkout in your browser!\n"
@@ -244,6 +246,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_snipe = sub.add_parser("snipe", help="Snipe using a config file or inline targets")
     p_snipe.add_argument("slug", nargs="?", default=None,
                          help="Tock restaurant slug (required for inline targeting)")
+    p_snipe.add_argument("--size", default="2", help="Party size for inline dates (default: 2)")
     p_snipe.add_argument("--config", metavar="FILE", help="JSON config from recon")
     p_snipe.add_argument(
         "--target",

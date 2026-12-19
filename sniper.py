@@ -1,23 +1,7 @@
-"""
-Async Playwright sniper — concurrent reservation cart-holder.
+"""Playwright reservation search.
 
-Architecture
-------------
-One Browser is opened per restaurant Task.  Inside that browser, one Page
-(tab) is opened per target day.  All pages poll concurrently via asyncio;
-the first page that clicks a valid time slot:
-
-  1. Sets the shared asyncio.Event so all other tabs stop.
-  2. Notifies the user (console banner + desktop popup + beep).
-  3. Keeps the browser window open for BROWSER_HOLD_SEC so the user can
-     complete checkout — Tock holds the cart in-session for ~10 minutes.
-
-Cloudflare / bot-detection mitigations
----------------------------------------
-  - Non-headless Chrome (Turnstile is most aggressive in headless mode)
-  - playwright-stealth applied per page (masks navigator.webdriver, etc.)
-  - Randomised poll delay ± jitter
-  - Custom User-Agent matching a real Chrome version
+Exact times share a calendar by month and seating. A per-task lock serializes
+checkout attempts. The coordinator keeps the winning tab open for manual payment.
 """
 
 import asyncio
@@ -26,6 +10,7 @@ import os
 import random
 import re
 import sys
+from urllib.parse import parse_qs, urlsplit
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from typing import List, Optional
@@ -340,11 +325,11 @@ async def _open_browser_context(playwright, cdp_url: Optional[str] = None):
         context = await browser.new_context(user_agent=USER_AGENT)
         return browser, context, False, True
 
-    launch_kwargs: dict = {"headless": HEADLESS, "args": ["--disable-blink-features=AutomationControlled"]}
+    launch_kwargs: dict = {"headless": HEADLESS}
     if CHROME_EXECUTABLE:
         launch_kwargs["executable_path"] = CHROME_EXECUTABLE
     browser: Browser = await playwright.chromium.launch(**launch_kwargs)
-    context: BrowserContext = await browser.new_context(user_agent=USER_AGENT)
+    context: BrowserContext = await browser.new_context()
     return browser, context, True, True
 
 
@@ -417,8 +402,10 @@ class DayWorker:
     ):
         self.task         = task
         self.target       = target
+        self.calendar_targets = [target]
         self.page         = page
         self.found_event  = found_event
+        self.checkout_lock = asyncio.Lock()
         self.dry_run      = dry_run
         self.interval     = interval
         self.prompt_login = prompt_login
@@ -452,7 +439,7 @@ class DayWorker:
         """Wait briefly for the specific target day button to render/enabled."""
         selector = (
             f"button[data-testid='consumer-calendar-day']"
-            f"[aria-label='{self.target.date}'][aria-disabled='false']"
+            f"[aria-label='{self.target.date}'][aria-disabled='false']:not(.is-out-of-month):visible"
         )
         deadline = asyncio.get_running_loop().time() + (timeout_ms / 1000)
         while not self.found_event.is_set():
@@ -476,21 +463,6 @@ class DayWorker:
             while not self.found_event.is_set():
                 if await self._poll():
                     self.found_event.set()
-                    msg = (
-                        f"Restaurant : {self.task.url}\n"
-                        f"  Date     : {self.target.date}\n"
-                        f"  Party    : {self.task.size}\n"
-                        f"  Window   : {self.target.earliest_time} – {self.target.latest_time}"
-                    )
-                    notify_user(msg, hold_minutes=BROWSER_HOLD_SEC // 60)
-                    if self.prompt_login and not self.dry_run:
-                        await _prompt_and_login(self.page, self.task.url)
-                    if not self.dry_run:
-                        log.info(
-                            "[%s/%s] Holding browser for %ds — finish checkout now!",
-                            self.task.url, self.target.date, BROWSER_HOLD_SEC,
-                        )
-                        await asyncio.sleep(BROWSER_HOLD_SEC)
                     break
                 # Sleep between polls (not before the first one)
                 jitter = random.uniform(
@@ -498,7 +470,10 @@ class DayWorker:
                     min(self.interval * 0.1, 2.0),
                 )
                 delay = max(0.5, self.interval + jitter)
-                await asyncio.sleep(delay)
+                try:
+                    await asyncio.wait_for(self.found_event.wait(), timeout=delay)
+                except asyncio.TimeoutError:
+                    pass
         except asyncio.CancelledError:
             pass
         except Exception as exc:
@@ -516,7 +491,8 @@ class DayWorker:
     async def _poll(self) -> bool:
         """Load search page and look for an available slot on self.target.date."""
         try:
-            await self.page.goto(
+            started = asyncio.get_running_loop().time()
+            response = await self.page.goto(
                 self.target.search_url(self.task.url, self.task.size),
                 wait_until="domcontentloaded",
                 timeout=PAGE_LOAD_TIMEOUT,
@@ -528,34 +504,48 @@ class DayWorker:
             log.warning("[%s/%s] Page load error: %s", self.task.url, self.target.date, e)
             return False
 
-        # Fast pre-filter: check __NEXT_DATA__ before waiting for full DOM
-        next_data_slots = await self._extract_next_data()
-        if next_data_slots is not None:
-            if not self._any_slot_in_window(next_data_slots):
-                log.debug(
-                    "[%s/%s] __NEXT_DATA__ shows %d slot(s) but none in window — skipping DOM",
-                    self.task.url, self.target.date, len(next_data_slots),
-                )
-                return False
-            log.info(
-                "[%s/%s] __NEXT_DATA__ has matching slot(s) — proceeding to DOM path",
-                self.task.url, self.target.date,
-            )
+        if response and response.status in (403, 429):
+            log.warning("HTTP %s. Check Chrome for verification. Pausing for one minute.", response.status)
+            await asyncio.sleep(60)
+            return False
 
+        # Embedded availability can be stale or scoped to a different date.
+        # Check the rendered calendar even when embedded times do not match.
         try:
             calendar_ready = await self._wait_for_selector_until_stop(
-                "div.ConsumerCalendar-month",
+                "[data-testid=consumer-calendar-day], div.ConsumerCalendar-month",
                 timeout_ms=PAGE_LOAD_TIMEOUT,
             )
             if not calendar_ready:
                 return False
         except PWTimeout:
-            log.debug("[%s/%s] Calendar selector timeout, retrying", self.task.url, self.target.date)
+            log.warning("[%s/%s] Calendar selector timeout, retrying", self.task.url, self.target.date)
             return False
         except Exception as e:
             log.warning("[%s/%s] Calendar load error: %s", self.task.url, self.target.date, e)
             return False
 
+        log.info("[%s] Calendar ready in %.3fs", self.task.url,
+                 asyncio.get_running_loop().time() - started)
+        if len(self.calendar_targets) > 1:
+            # One calendar contains all service days for this month and sitting.
+            selector = ("button[data-testid='consumer-calendar-day'][aria-disabled='false']"
+                        ":not(.is-out-of-month):visible")
+            try:
+                await self.page.wait_for_selector(selector, timeout=1500)
+            except PWTimeout:
+                log.info("[%s] No enabled days yet", self.task.url)
+                return False
+            available = set(await self.page.eval_on_selector_all(
+                selector, "buttons => buttons.map(b => b.getAttribute('aria-label'))"))
+            candidate = next((t for t in self.calendar_targets if t.date in available), None)
+            if not candidate:
+                log.info("[%s] No eligible date among %d enabled days", self.task.url, len(available))
+                return False
+            self.target = candidate
+            # If this sitting is unavailable, give the other days priority next poll.
+            self.calendar_targets.remove(candidate)
+            self.calendar_targets.append(candidate)
         return await self._try_day()
 
     async def _try_day(self) -> bool:
@@ -564,11 +554,15 @@ class DayWorker:
             btn = await self._wait_for_target_day_button()
             if btn:
                 log.info("[%s/%s] Day available — clicking", self.task.url, self.target.date)
-                await btn.click()
+                await btn.click(timeout=3000)
+                if len(self.calendar_targets) > 1:
+                    await self.page.wait_for_selector(
+                        f"button.is-selected[aria-label='{self.target.date}']:not(.is-out-of-month)",
+                        timeout=2000)
                 return await self._try_time()
             log.debug("[%s/%s] Day %s not available", self.task.url, self.target.date, self.target.date)
         except Exception as e:
-            log.debug("[%s/%s] Error in _try_day: %s", self.task.url, self.target.date, e)
+            log.warning("[%s/%s] Error in _try_day: %s", self.task.url, self.target.date, e)
         return False
 
     async def _try_time(self) -> bool:
@@ -601,41 +595,60 @@ class DayWorker:
                 )
                 if not book_btn:
                     continue
-                log.info("[%s/%s] Clicking slot %s", self.task.url, self.target.date, time_text)
-                self.matched_time = time_text
-                if not self.dry_run:
-                    await book_btn.click()
-                    cart_confirmed = False
-                    try:
-                        await self.page.wait_for_url("**/checkout/**", timeout=8000)
-                        cart_confirmed = True
-                    except PWTimeout:
-                        # Fallback checks per PRD FR-8
-                        holding = await self.page.query_selector("[data-testid='holding-time']")
-                        if holding:
-                            cart_confirmed = True
-                        else:
-                            complete_el = await self.page.query_selector("text='Complete your reservation'")
-                            if complete_el:
-                                cart_confirmed = True
-
-                    if cart_confirmed:
-                        self.checkout_url = self.page.url
-                        return True
-                    else:
-                        log.warning(
-                            "[%s/%s] Clicked slot %s but cart add not confirmed — retrying next cycle",
-                            self.task.url, self.target.date, time_text,
-                        )
+                if len(self.calendar_targets) > 1:
+                    if not await book_btn.is_visible() or not await book_btn.is_enabled():
+                        continue
+                    url = urlsplit(self.page.url)
+                    query = parse_qs(url.query)
+                    selected = await self.page.query_selector(
+                        f"button.is-selected[aria-label='{self.target.date}']:not(.is-out-of-month):visible")
+                    if (url.hostname != "www.exploretock.com" or
+                            not url.path.startswith(f"/{self.task.url}/") or
+                            not selected or query.get("size") != [str(self.task.size)]):
+                        log.warning("Selection changed or unverified. Skipping this card.")
                         return False
-                else:
-                    self.checkout_url = "(dry-run)"
+                async with self.checkout_lock:
+                    if self.found_event.is_set():
+                        return False
+                    self.matched_time = time_text
+                    if self.dry_run:
+                        self.checkout_url = "(dry-run)"
+                    else:
+                        log.info("[%s/%s] Clicking slot %s", self.task.url, self.target.date, time_text)
+                        await book_btn.click(timeout=3000)
+                        if not await self._confirm_checkout():
+                            log.warning("[%s/%s] Checkout unconfirmed for %s",
+                                        self.task.url, self.target.date, time_text)
+                            return False
+                        self.checkout_url = self.page.url
+                    self.found_event.set()
                     return True
         except PWTimeout:
-            log.debug("[%s/%s] No search-result cards loaded", self.task.url, self.target.date)
+            log.warning("[%s/%s] Slot selection timed out", self.task.url, self.target.date)
         except Exception as e:
-            log.debug("[%s/%s] Error in _try_time: %s", self.task.url, self.target.date, e)
+            log.warning("[%s/%s] Error in _try_time: %s", self.task.url, self.target.date, e)
         return False
+
+    async def _confirm_checkout(self) -> bool:
+        """A visible hold can appear without a navigation."""
+        checks = [
+            asyncio.create_task(self.page.wait_for_url(
+                "**/checkout/**", wait_until="commit", timeout=8000)),
+            asyncio.create_task(self.page.wait_for_selector(
+                "[data-testid='holding-time'], :text-is('Complete your reservation')", timeout=8000)),
+        ]
+        try:
+            for check in asyncio.as_completed(checks):
+                try:
+                    await check
+                    return True
+                except PWTimeout:
+                    continue
+            return False
+        finally:
+            for check in checks:
+                check.cancel()
+            await asyncio.gather(*checks, return_exceptions=True)
 
     # ── __NEXT_DATA__ extraction ─────────────────────────────────────────────
 
@@ -697,20 +710,22 @@ async def _load_cookies(context: BrowserContext, cookies_file: str) -> None:
 async def _interactive_login(context: BrowserContext, page_load_timeout: int) -> None:
     """Open Tock login page and wait for the user to log in manually."""
     page = await context.new_page()
-    await _apply_stealth(page)
-    await page.goto("https://www.exploretock.com/login", timeout=page_load_timeout)
-    print(
-        "\n[AUTH] Browser is open — log in to Tock, then press Enter here to continue...",
-        file=sys.stderr,
-    )
-    try:
-        await page.wait_for_url(
-            lambda url: "/login" not in url,
-            timeout=300_000,  # 5 min
-        )
-        log.info("Login detected — continuing.")
-    except Exception:
-        log.warning("Login timeout or error — continuing anyway.")
+    await page.goto("https://www.exploretock.com/login", wait_until="domcontentloaded",
+                    timeout=page_load_timeout)
+    if sys.stdin.isatty():
+        log.info("Waiting for manual login in Chrome and Return in Terminal")
+        while True:
+            await asyncio.to_thread(input, "Sign in to Tock in Chrome, then press Return here. ")
+            if "/login" not in page.url and "Just a moment" not in await page.title():
+                break
+            log.warning("Login or verification still pending. Finish in Chrome first.")
+    else:
+        await page.wait_for_url(lambda url: "/login" not in url, timeout=300_000)
+    if "/login" in page.url or "Just a moment" in await page.title():
+        raise RuntimeError("Login or verification still pending. Finish it before starting.")
+    # Keep the session alive while opening the first search page.
+    if len(context.pages) == 1:
+        return
     await page.close()
 
 
@@ -757,37 +772,25 @@ async def _prompt_and_login(page: Page, restaurant_slug: str) -> None:
 
 # ── Release-time scheduler ────────────────────────────────────────────────────
 
+def _release_today(release_at: str, timezone: Optional[str]) -> datetime:
+    tz = ZoneInfo(timezone) if timezone else None
+    clock = datetime.strptime(release_at, "%H:%M")
+    return datetime.now(tz).replace(hour=clock.hour, minute=clock.minute, second=0, microsecond=0)
+
+
+async def _wait_until(target: datetime) -> None:
+    while True:
+        remaining = target.timestamp() - datetime.now(target.tzinfo).timestamp()
+        if remaining <= 0:
+            return
+        await asyncio.sleep(min(1.0, remaining))
+
+
 async def _wait_for_release(release_at: str, timezone: str = None) -> None:
-    """Sleep until release_at HH:MM (24h). Uses *timezone* if provided, else local time. Pre-warms 30s before."""
-    try:
-        tz = ZoneInfo(timezone) if timezone else None
-        now = datetime.now(tz=tz)
-        target = datetime.strptime(release_at, "%H:%M").replace(
-            year=now.year, month=now.month, day=now.day,
-            tzinfo=tz,
-        )
-    except ValueError:
-        log.error("Invalid --release-at format '%s'. Use HH:MM (24h), e.g. '10:00'", release_at)
-        return
-
-    if target <= datetime.now(tz=tz):
-        log.info("Release time %s already passed — firing immediately.", release_at)
-        return
-
-    pre_warm_secs = (target - datetime.now(tz=tz)).total_seconds() - 30
-    if pre_warm_secs > 0:
-        log.info(
-            "Sleeping %.0fs until pre-warm window (30s before %s)...",
-            pre_warm_secs, release_at,
-        )
-        await asyncio.sleep(pre_warm_secs)
-
-    remaining = (target - datetime.now(tz=tz)).total_seconds()
-    if remaining > 0:
-        log.info("Waiting %.1fs for release at %s — get ready!", remaining, release_at)
-        await asyncio.sleep(remaining)
-
-    log.info("RELEASE TIME %s — firing all workers!", release_at)
+    target = _release_today(release_at, timezone)
+    await _wait_until(target)
+    drift = datetime.now(target.tzinfo).timestamp() - target.timestamp()
+    log.info("Release %s, start drift %.3fs", target, drift)
 
 
 async def _capture_available_dates(page: Page, slug: str, size: str) -> set:
@@ -819,6 +822,28 @@ async def _capture_available_dates(page: Page, slug: str, size: str) -> set:
 
 # ── Task orchestration ────────────────────────────────────────────────────────
 
+async def _handoff(winner: DayWorker) -> None:
+    """The coordinator owns checkout after the polling workers stop."""
+    try:
+        await winner.page.bring_to_front()
+    except Exception as exc:
+        log.warning("Could not focus checkout tab: %s", exc)
+    msg = (f"{winner.task.url}  {winner.target.date}  {winner.matched_time}  "
+           f"party of {winner.task.size}")
+    try:
+        await asyncio.to_thread(notify_user, msg, hold_minutes=BROWSER_HOLD_SEC // 60)
+    except Exception:
+        log.exception("Notification failed. Check the checkout tab.")
+    if winner.prompt_login:
+        await _prompt_and_login(winner.page, winner.task.url)
+    log.info("Keeping checkout open for up to %ds. Check the timer on Tock.", BROWSER_HOLD_SEC)
+    if not winner.page.is_closed():
+        try:
+            await winner.page.wait_for_event("close", timeout=BROWSER_HOLD_SEC * 1000)
+        except PWTimeout:
+            pass
+
+
 async def snipe_task(
     task: Task,
     dry_run: bool = False,
@@ -834,7 +859,7 @@ async def snipe_task(
     prompt_login: bool = False,
 ) -> Optional[dict]:
     """
-    Open one browser for *task*, one tab per target, and poll concurrently.
+    Open one browser per task and poll calendar groups concurrently.
     Returns a result dict on success, or None if no reservation was secured.
     """
     found_event = asyncio.Event()
@@ -893,31 +918,56 @@ async def snipe_task(
         elif monitor:
             monitor_deadline = asyncio.get_running_loop().time() + (monitor_duration * 60)
 
-        # Open one tab per target
+        # Group exact-time requests by calendar month and seating
         workers: List[DayWorker] = []
-        expanded_targets = resolved_task.expand_targets()
-        for i, target in enumerate(expanded_targets):
+        checkout_lock = asyncio.Lock()
+        groups = {}
+        for index, target in enumerate(resolved_task.expand_targets()):
+            key = (target.date[:7], target.exact_time) if target.exact_time else index
+            groups.setdefault(key, []).append(target)
+        expanded_targets = [group[0] for group in groups.values()]
+        log.info("Using %d calendar pages", len(groups))
+        for i, group in enumerate(groups.values()):
+            target = group[0]
             page = await context.new_page()
             opened_pages.append(page)
-            await _apply_stealth(page)
             workers.append(DayWorker(resolved_task, target, page, found_event, dry_run=dry_run, interval=interval, prompt_login=prompt_login))
+            workers[-1].checkout_lock = checkout_lock
+            workers[-1].calendar_targets = group
             if i < len(expanded_targets) - 1:
                 await asyncio.sleep(LAUNCH_STAGGER_SEC)
 
-        # Pre-warm all pages in release mode so they're loaded before the countdown ends
         if effective_release_at and not launch_newly_released_only:
-            log.info("[%s] Pre-warming %d worker pages...", resolved_task.url, len(workers))
-            for w in workers:
+            target_time = _release_today(effective_release_at, timezone)
+            log.info("Scheduled for %s. Preflight at T-90s.", target_time)
+            if interactive_login and workers and target_time.timestamp() - datetime.now().timestamp() > 120:
+                w = workers[0]
                 try:
-                    await w.page.goto(
-                        w.target.search_url(resolved_task.url, resolved_task.size),
-                        wait_until="domcontentloaded",
-                        timeout=PAGE_LOAD_TIMEOUT,
-                    )
-                except Exception as e:
-                    log.warning("[%s/%s] Pre-warm failed: %s", resolved_task.url, w.target.date, e)
-
-            await _wait_for_release(effective_release_at, timezone=timezone)
+                    await w.page.goto(w.target.search_url(task.url, task.size),
+                                      wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT)
+                    await w.page.wait_for_selector(
+                        f"button[aria-label='{w.target.date}']:not(.is-out-of-month)",
+                        timeout=PAGE_LOAD_TIMEOUT)
+                    log.info("Calendar verified for %s. Keep Chrome and Terminal open.", w.target.date)
+                except Exception as exc:
+                    log.warning("Check the search page in Chrome before release: %s", exc)
+            await _wait_until(target_time - timedelta(seconds=90))
+            for w in workers:
+                budget = target_time.timestamp() - datetime.now(target_time.tzinfo).timestamp() - 3
+                if budget < 1:
+                    break
+                try:
+                    await w.page.goto(w.target.search_url(resolved_task.url, resolved_task.size),
+                                      wait_until="domcontentloaded",
+                                      timeout=min(PAGE_LOAD_TIMEOUT, budget * 1000))
+                    log.info("Preflight page: %s", await w.page.title())
+                except Exception as exc:
+                    log.warning("Preflight failed: %s", exc)
+            await _wait_until(target_time)
+            log.info("Release %s, start drift %.3fs", target_time,
+                     datetime.now(target_time.tzinfo).timestamp() - target_time.timestamp())
+            if monitor:
+                monitor_deadline = asyncio.get_running_loop().time() + monitor_duration * 60
 
         # Run all workers concurrently
         worker_tasks = [asyncio.create_task(w.run()) for w in workers]
@@ -930,19 +980,16 @@ async def snipe_task(
             timeout_message=timeout_message,
         )
 
-        await _cleanup_browser_session(
-            browser,
-            context,
-            opened_pages,
-            owns_browser=owns_browser,
-            owns_context=owns_context,
-        )
+        winning_worker = next((w for w in workers if w.checkout_url is not None), None)
+        try:
+            if winning_worker and not dry_run:
+                await _handoff(winning_worker)
+        finally:
+            await _cleanup_browser_session(
+                browser, context, opened_pages,
+                owns_browser=owns_browser, owns_context=owns_context,
+            )
 
-    # Check if any worker actually found a slot (not just timed out)
-    winning_worker = next(
-        (w for w in workers if w.checkout_url is not None),
-        None,
-    )
     if winning_worker is None:
         return None
 
@@ -990,7 +1037,7 @@ async def snipe_all(
                 "checkout_url": "",
             })
         elif outcome:
-            log.info("[%s] Reservation secured! checkout=%s", task.url, outcome.get("checkout_url"))
+            log.info("[%s] %s", task.url, "Dry run matched" if outcome.get("checkout_url") == "(dry-run)" else "Checkout detected")
             results.append({"status": "success", **outcome})
         else:
             log.info("[%s] No reservation found in this run.", task.url)

@@ -16,8 +16,8 @@ def notify_user(message: str, hold_minutes: int = 10) -> None:
     """
     banner = "=" * 62
     log.info(
-        "\n%s\n  RESERVATION HELD — COMPLETE CHECKOUT NOW!\n\n%s\n\n"
-        "  Cart held for ~%d minutes. Finish booking in the browser!\n%s",
+        "\n%s\n  CHECKOUT DETECTED — VERIFY AND COMPLETE NOW!\n\n%s\n\n"
+        "  Browser stays open for %d minutes. Follow the timer on Tock!\n%s",
         banner, message, hold_minutes, banner,
     )
 
@@ -25,7 +25,7 @@ def notify_user(message: str, hold_minutes: int = 10) -> None:
     try:
         from plyer import notification  # type: ignore
         notification.notify(
-            title="T0ckSn1per — Reservation Secured!",
+            title="T0ckSn1per — Checkout detected!",
             message=message,
             timeout=30,
         )
