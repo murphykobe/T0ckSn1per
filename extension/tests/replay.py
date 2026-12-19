@@ -34,6 +34,13 @@ async def main():
             for auto in [False, True]:
                 await popup.goto(url)
                 await expect(popup.locator("button")).to_be_enabled(timeout=3000)
+                if not auto:
+                    today = await popup.evaluate("new Date().toLocaleDateString('sv-SE')")
+                    for key in ("start", "end"):
+                        await expect(popup.locator(f"[name={key}]")).to_have_value(today)
+                    assert await popup.evaluate("new Date(document.querySelector('[name=release]').value) > new Date()")
+                    await popup.fill("[name=start]", "2034-12-31")
+                    await expect(popup.locator("[name=end]")).to_have_value("2034-12-31")
                 await popup.fill("[name=start]", "2027-01-06")
                 await popup.fill("[name=end]", "2027-01-31")
                 await popup.fill("[name=release]", "2035-01-01T12:00")

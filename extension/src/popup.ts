@@ -1,10 +1,10 @@
+import { scheduleDefaults } from './defaults.js'
 import { validate, type Plan, type Run } from './core.js'
 const form = document.querySelector('form')!
 const note = document.querySelector('#note')!
 const submit = document.querySelector('button')!
 const fieldset = document.querySelector('fieldset')!
 const field = (key:string) => form.elements.namedItem(key) as HTMLInputElement
-const local = (ms:number) => new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16)
 const [tab] = await chrome.tabs.query({active:true,currentWindow:true})
 const slug:string = tab.id ? await chrome.tabs.sendMessage(tab.id,{op:'venue'}).catch(()=> '') : ''
 const {run}:{run?:Run} = await chrome.runtime.sendMessage({op:'get'})
@@ -15,13 +15,19 @@ if (slug || active) {
   document.querySelector('#name')!.textContent = (active?.slug ?? slug).replaceAll('-',' ')
   fieldset.disabled = !!active
   submit.disabled = false
+  const defaults = scheduleDefaults(Date.now(),plan,!!active)
+  for (const k of ['start','end','release'] as const) field(k).value = defaults[k]
+  field('start').onchange = () => {
+    const start = field('start').value
+    const end = field('end').value
+    if (start && (end < start || end.slice(0,7) !== start.slice(0,7))) field('end').value = start
+  }
   if (plan) {
-    for (const k of ['size','start','end','time'] as const) field(k).value = String(plan[k])
+    for (const k of ['size','time'] as const) field(k).value = String(plan[k])
     field('order').value = plan.later ? 'later':'earlier'
     field('mode').value = plan.immediate ? 'now' : 'launch'
     field('minutes').value = String(plan.minutes ?? 15)
     field('auto').checked = !!active?.auto
-    if (active || plan.release > Date.now()) field('release').value = local(plan.release)
   }
   note.textContent = 'Missed dates refresh after 5–30s. Keep this tab visible. Payment stays manual.'
 }

@@ -109,3 +109,17 @@ test('restock can wait on the same restaurant but cannot act outside the exact s
   expect(searchContext(watching,url('/surrell/'))).toBe('other')
   expect(searchContext({...watching,phase:'SELECTING'},url('/taneda/'))).toBe('closed')
 })
+
+import { scheduleDefaults } from '../src/defaults'
+test('local date defaults and midnight rollover',()=>{
+  const now = new Date(2026,11,31,23,50).getTime()
+  expect(scheduleDefaults(now)).toEqual({start:'2026-12-31',end:'2026-12-31',release:'2027-01-01T00:00'})
+})
+test('keep future preferences, trim past dates and leave active runs intact',()=>{
+  const now = new Date(2027,0,10,9,20).getTime()
+  const plan = {...r,release:new Date(2027,0,10,11).getTime()}
+  expect(scheduleDefaults(now,plan)).toEqual({start:'2027-01-10',end:r.end,release:'2027-01-10T11:00'})
+  expect(scheduleDefaults(now,plan,true).start).toBe(r.start)
+  expect(scheduleDefaults(new Date(2027,1,1,10,15).getTime(),plan)).toEqual({
+    start:'2027-02-01',end:'2027-02-01',release:'2027-02-01T11:00'})
+})
