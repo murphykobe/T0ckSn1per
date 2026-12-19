@@ -69,11 +69,10 @@ class Target:
         return datetime.strptime(self.latest_time, RESERVATION_TIME_FORMAT)
 
     def matches_time(self, time_text: str) -> bool:
-        if self.exact_time is not None:
-            return time_text == self.exact_time
-
         try:
-            candidate = datetime.strptime(time_text, RESERVATION_TIME_FORMAT)
+            candidate = datetime.strptime(time_text.strip(), RESERVATION_TIME_FORMAT)
+            if self.exact_time is not None:
+                return candidate == datetime.strptime(self.exact_time.strip(), RESERVATION_TIME_FORMAT)
         except ValueError:
             return False
         return self.earliest_dt() <= candidate <= self.latest_dt()
