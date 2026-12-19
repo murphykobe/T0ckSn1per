@@ -52,3 +52,16 @@ The simulator uses fresh Chromium profiles, intercepts page requests and writes 
 - V2 starts at the first direct worker poll and retries once immediately on failure. This skips the CLI scheduler and configured interval. V3 starts at its scheduled deadline and uses its real refresh backoff. Recovery timings therefore describe this harness only.
 - The fixture files contain three allowlisted snapshots per venue from public January 2027 searches. Only the final frame supplies calendar states and card templates. The simulator reconstructs a minimal page, reuses card templates across dates and generates delays, inventory openings, rejection alerts and timers locally. It does not reproduce server contention, anonymous session persistence, or Tock's complete page lifecycle.
 - Optional `../venv/bin/python tests/capture.py` contacts Taneda, Canlis and Surrell in a temporary browser and overwrites these snapshots. It only clicks calendar days. Review changed fixtures and adjust the hardcoded month and simulated dates before using a later release.
+
+### V3.3 stress and live comparisons
+
+Run the offline stress suite from this directory after building.
+
+```sh
+../venv/bin/python tests/parity.py --stress --jobs 8 --output stress-report.json
+../venv/bin/python tests/stress_summary.py stress-report.json
+```
+
+The stress suite runs 1,000 pairs across 11 scenarios. The report is written before assertions so failures in either runner remain inspectable. Every simulated hold must match the requested date, guest count and time. No checkout response should lead to manual review. The rejection recovery clock starts at V3's REJECTED transition. Higher concurrency can increase scheduling jitter.
+
+For a separate live check, `../venv/bin/python tests/live_manual.py` visits public searches in a temporary browser, blocks non-calendar clicks and compares V2 dry runs with V3 manual results. The fixed January 2027 searches can change between visits.

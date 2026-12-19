@@ -6,7 +6,7 @@
 <script>
 const scenario = __SCENARIO__
 const {frame, dates, mode, calendarMs, cardMs, holdMs, poll} = scenario
-document.querySelector('[data-testid=guest-selector-text]').textContent = frame.guests + ' guests'
+document.querySelector('[data-testid=guest-selector-text]').textContent = (mode==='party'?2:frame.guests) + ' guests'
 const make = (tag,id,text) => {
   const el = document.createElement(tag)
   el.dataset.testid = id
@@ -20,23 +20,34 @@ function state(el, data) {
 function pick(day, button) {
   document.querySelectorAll('.is-selected').forEach(b => b.classList.remove('is-selected'))
   button.className = 'is-selected'
-  history.replaceState(null,'','?size=3&date='+day)
+  const actual = mode==='date' ? '2027-02-01' : day
+  history.replaceState(null,'','?size=3&date='+actual)
   const main = document.querySelector('main')
   main.replaceChildren()
   setTimeout(()=>{
+    if(mode==='vanish' && day===dates[0]) {
+      button.disabled=true
+      main.append(make('section','search-result','Unavailable'))
+      return
+    }
     for (const card of frame.cards) {
+      const time = mode==='time' ? '8:30 PM' : card.time
       const row = make('section','search-result','')
-      row.append(make('span','search-result-time',card.time))
+      row.append(make('span','search-result-time',time))
       if (card.button) {
         const book = make('button','booking-card-button',card.button.label)
         state(book,card.button)
         if (mode==='disabled' && day===dates[0]) book.disabled=true
         book.onclick = ()=>{
           const clicks = JSON.parse(localStorage.clicks || '[]')
-          clicks.push([day,card.time,frame.guests])
+          clicks.push([actual,time,mode==='party'?2:frame.guests])
           localStorage.clicks = JSON.stringify(clicks)
           setTimeout(()=>{
-            const lost = mode==='lost' && day===dates[0]
+            if (mode==='uncertain') return
+            const lost = mode==='twice' || (mode==='lost' && day===dates[0])
+            if (mode==='twice' && day===dates[1])
+              document.querySelector('[role=alert]').textContent='That time is no longer available.'
+            if (!lost) localStorage.holds = Number(localStorage.holds||0)+1
             document.querySelector(lost?'[role=alert]':'aside').hidden=false
           },holdMs)
         }

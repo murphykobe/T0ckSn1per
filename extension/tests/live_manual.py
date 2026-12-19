@@ -1,8 +1,13 @@
 """Opt-in read-only check of the built extension. Never arms automatic booking."""
 import asyncio
+import sys
 from tempfile import TemporaryDirectory
 from pathlib import Path
-from playwright.async_api import async_playwright, TimeoutError
+from playwright.async_api import async_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from models import Task, Selector
+from sniper import DayWorker
 
 async def main():
     dist = Path('dist').resolve()
@@ -17,21 +22,36 @@ async def main():
                 e.preventDefault(); e.stopImmediatePropagation()
               }
             },true)""")
-            for slug,day,time in [('canlis','05','20:00'),('surrell','06','18:45')]:
+            for slug,day,time,label in [('canlis','05','20:00','8:00 PM'),('surrell','06','18:45','6:45 PM'),
+                                        ('taneda','31','17:30','5:30 PM')]:
+                await worker.evaluate("chrome.storage.session.clear()")
+                dates = ['2027-01-'+day] if slug != 'taneda' else [f'2027-01-{n:02d}' for n in range(31,5,-1)]
+                task = Task(url=slug,size='3',selectors=[Selector(dates=dates,exact_times=[label])])
+                v2 = DayWorker(task,task.targets[0],page,asyncio.Event(),dry_run=True)
+                v2.calendar_targets = task.targets
+                hit = await v2._poll()
+                print(slug,'v2',hit,v2.target.date,v2.matched_time)
+                if any(e["event"]=="ACCESS_ERROR" for e in v2.trace):
+                    raise RuntimeError("Access error")
+
                 await worker.evaluate("""async ([slug,day,time])=>{
                   const [tab]=await chrome.tabs.query({active:true,currentWindow:true})
                   await chrome.storage.session.set({run:{id:crypto.randomUUID(),tab:tab.id,slug,size:3,
-                    phase:'OBSERVING',start:'2027-01-'+day,end:'2027-01-'+day,time,auto:false,
+                    phase:'OBSERVING',start:slug==='taneda'?'2027-01-06':'2027-01-'+day,end:'2027-01-'+day,time,auto:false,
                     release:Date.now(),changed:Date.now(),later:true}})
                 }""",[slug,day,time])
                 response=await page.goto(f'https://www.exploretock.com/{slug}/search?size=3&date=2027-01-15&time=17%3A30',wait_until='domcontentloaded')
                 print(slug, response.status)
-                if response.status != 200: break
-                try:
-                    await page.get_by_text('Review and book manually',exact=False).wait_for(timeout=12000)
-                except TimeoutError:
-                    print('No match',await page.title(),await page.locator('[data-testid=search-result-time]').all_inner_texts())
-                print(await worker.evaluate("async()=> (await chrome.storage.session.get('run')).run.phase"),page.url)
+                assert response.status == 200, response.status
+                for _ in range(100):
+                    await asyncio.sleep(.2)
+                    run = await worker.evaluate("async()=> (await chrome.storage.session.get('run')).run")
+                    if run["phase"] in ("MATCHED","REVIEW") or (run["phase"]=="RESTOCK" and run.get("cycles")):
+                        break
+                print(slug,"v3",run["phase"],run.get("day"),run.get("cycles"),run.get("reason"))
+                assert not run['auto'] and all(e['event']!='BOOK_CLICKED' for e in run.get('events',[]))
+                assert (hit and run['phase']=='MATCHED' and run["day"]==v2.target.date) or (
+                    not hit and run['phase']=='RESTOCK' and run.get('cycles')), slug
             await ctx.close()
 if __name__=='__main__':
     asyncio.run(main())
