@@ -1,38 +1,39 @@
 # T0ckSn1per
 
-Concurrent Tock reservation sniper built on Playwright + asyncio. Opens one browser tab per target date and polls all of them simultaneously — the first tab that clicks an open slot notifies you to finish checkout before the hold expires.
+Watch Tock for a release or a cancellation, then complete checkout yourself. The repository includes two independent runners.
 
----
+| | V2 · Python CLI | V3.4 · Chrome extension |
+|---|---|---|
+| Suggested role | Primary runner | Manual backup, or standalone runner |
+| Search | Lists, ranges, time windows and concurrent exact times | One month, ordered exact times and an optional experience filter |
+| Start | Immediately or at a time today | Restock now or at a specific date and time |
+| Booking | Automatic unless you pass `--dry-run` | Manual unless you enable **Click Book** for that run |
+| Runtime | Python and Playwright | JavaScript in Chrome, compiled from TypeScript |
 
-## Requirements
-
-- Python 3.9+
-- A machine with internet access to `exploretock.com`
-- A display for headed mode (recommended — Cloudflare is more aggressive in headless)
-
----
+**[Follow the release and restock guide](USAGE.md)** for matching V2 and V3 settings, a one-minute dry run and checkout handoff. Keep only one runner authorized to click Book. The two runners do not coordinate across sessions.
 
 ## Setup
 
-### Installing from PyPI
+### V3.4 Chrome extension
+
+From the repository root, use a current Node.js LTS release and npm to build the extension.
 
 ```bash
-# 1. Install the package
-uv tool install t0cksn1per
-
-# 2. Install Playwright's Chromium browser (required — browsers are not bundled)
-uvx --from playwright playwright install chromium
+cd extension
+npm ci
+npm run build
+cd ..
 ```
 
-This installs the `t0cksn1per` command globally. All usage examples below use this command.
+Open `chrome://extensions`, enable **Developer mode**, select **Load unpacked** and choose `extension/dist`. Refresh open Tock tabs. After an update, rebuild, reload the extension and refresh the restaurant tab. Chrome runs the compiled JavaScript without Python, Node.js or a separate service.
 
-### One-off run (no install)
+See the [extension guide](extension/README.md) for popup settings, backup times, experience matching and trace export.
 
-```bash
-uvx t0cksn1per --help
-```
+### V2 Python CLI
 
-### Development setup (clone the repo)
+Use Python 3.9 or later and a display for interactive checkout. The source installation below matches the usage guide and the V2 code in this repository.
+
+#### Development setup (clone the repo)
 
 ```bash
 # 1. Clone and enter the repo
@@ -51,11 +52,29 @@ playwright install chromium
 
 In development you can also run directly with `python main.py` instead of `t0cksn1per`.
 
----
+#### Installing from PyPI
+
+```bash
+# 1. Install the package
+uv tool install t0cksn1per
+
+# 2. Install Playwright's Chromium browser (required — browsers are not bundled)
+uvx --from playwright playwright install chromium
+```
+
+This installs the `t0cksn1per` command globally. The published package may differ from the repository version.
+
+#### One-off run (no install)
+
+```bash
+uvx t0cksn1per --help
+```
 
 ## Usage
 
-There are three subcommands. The Tock restaurant **slug** is the path segment from the URL — e.g. for `https://www.exploretock.com/canlis/` the slug is `canlis`.
+Start with the [step-by-step guide](USAGE.md). The examples below use the V2 CLI. Replace sample dates and times before running. Commands without `--dry-run` can click Book, except for `recon` which only discovers inventory.
+
+There are three subcommands. The Tock restaurant **slug** is the first URL path segment. For `https://www.exploretock.com/canlis/` the slug is `canlis`.
 
 ### `recon` — discover available dates
 
@@ -69,7 +88,7 @@ t0cksn1per recon canlis --size 2
 t0cksn1per recon canlis --size 2 --save canlis.json
 ```
 
-Sample output:
+Example output
 
 ```json
 [
@@ -77,8 +96,8 @@ Sample output:
     "url": "canlis",
     "size": "2",
     "targets": [
-      {"date": "2026-03-14", "earliest_time": "5:00 PM", "latest_time": "9:30 PM"},
-      {"date": "2026-03-21", "earliest_time": "5:00 PM", "latest_time": "9:30 PM"}
+      {"date": "2027-03-14", "earliest_time": "5:00 PM", "latest_time": "9:30 PM"},
+      {"date": "2027-03-21", "earliest_time": "5:00 PM", "latest_time": "9:30 PM"}
     ]
   }
 ]
@@ -98,22 +117,22 @@ t0cksn1per snipe --config canlis.json
 
 # Inline targets (no config file needed)
 t0cksn1per snipe canlis \
-  --target 2026-03-14 "5:00 PM" "9:30 PM" 2 \
-  --target 2026-03-21 "5:00 PM" "9:30 PM" 2
+  --target 2027-03-14 "5:00 PM" "9:30 PM" 2 \
+  --target 2027-03-21 "5:00 PM" "9:30 PM" 2
 
 # Compact deterministic mode: try exact start times on a list of dates
 t0cksn1per snipe taneda \
-  --dates 2026-06-17,2026-06-18 \
-  --exact-times "5:15 PM,7:45 PM"
+  --dates 2027-06-17,2027-06-18 \
+  --exact-times "5:30 PM,7:30 PM"
 
 # Compact ranges: expand date windows without listing every day
 t0cksn1per snipe taneda \
-  --date-ranges "2026-05-07:2026-05-09,2026-05-21:2026-05-25" \
-  --exact-times "5:15 PM,7:45 PM"
+  --date-ranges "2027-05-07:2027-05-09,2027-05-21:2027-05-25" \
+  --exact-times "5:30 PM,7:30 PM"
 
 # Monitoring mode: keep polling a known target window for restocks/cancellations
 t0cksn1per snipe taneda \
-  --dates 2026-05-21,2026-05-22 \
+  --dates 2027-05-21,2027-05-22 \
   --monitor \
   --monitor-duration 15 \
   --interval 5
@@ -125,7 +144,7 @@ t0cksn1per snipe --config canlis.json --dry-run
 t0cksn1per snipe --config canlis.json --json
 ```
 
-When a slot is secured the browser stays open for **10 minutes** — complete checkout manually before Tock releases the hold.
+V2 keeps the checkout tab available for up to ten minutes after detecting checkout. Follow the countdown shown by Tock and finish payment manually.
 
 ---
 
@@ -145,8 +164,8 @@ t0cksn1per run taneda \
   --size 2 \
   --release-at 11:00 \
   --newly-released-only \
-  --dates 2026-06-17,2026-06-18 \
-  --exact-times "5:15 PM,7:45 PM"
+  --dates 2027-06-17,2027-06-18 \
+  --exact-times "5:30 PM,7:30 PM"
 
 # No date preference: target any newly released date for this party size
 t0cksn1per run taneda \
@@ -159,7 +178,7 @@ t0cksn1per run taneda \
   --size 1 \
   --release-at 11:00 \
   --newly-released-only \
-  --exact-times "5:15 PM,7:45 PM"
+  --exact-times "5:30 PM,7:30 PM"
 
 # Regular monitoring: recon the next 60 days, then keep polling what is eligible now
 t0cksn1per run taneda \
@@ -173,8 +192,8 @@ t0cksn1per run taneda \
   --size 2 \
   --release-at 11:00 \
   --newly-released-only \
-  --dates 2026-06-17,2026-06-18 \
-  --exact-times "5:15 PM,7:45 PM" \
+  --dates 2027-06-17,2027-06-18 \
+  --exact-times "5:30 PM,7:30 PM" \
   --cdp-url http://127.0.0.1:9222
 
 # Dry-run with custom interval
@@ -188,7 +207,7 @@ Default windows:
 - regular `recon` and `run` look ahead 60 calendar days
 - `--monitor-duration` defaults to 15 minutes
 
-The `run` subcommand accepts all the same flags as `snipe` (`--interval`, `--max-duration`, `--release-at`, `--newly-released-only`, `--dates`, `--exact-times`, `--timezone`, `--cookies-file`, `--login`, `--prompt-login`, `--json`, `--dry-run`).
+With inline date selectors, `run` skips discovery. Use `t0cksn1per run --help` for its flags. Use `snipe` for a saved config or an explicit time window.
 
 ---
 
@@ -227,8 +246,8 @@ PLAYWRIGHT_HEADLESS=0 t0cksn1per run taneda \
   --size 2 \
   --release-at 11:00 \
   --newly-released-only \
-  --dates 2026-06-17,2026-06-18 \
-  --exact-times "5:15 PM,7:45 PM" \
+  --dates 2027-06-17,2027-06-18 \
+  --exact-times "5:30 PM,7:30 PM" \
   --cdp-url http://127.0.0.1:9222
 ```
 
@@ -236,42 +255,17 @@ If `--cdp-url` is omitted, the CLI keeps using its normal Playwright-managed bro
 
 ---
 
-## How it works
+## How the runners differ
 
-```
-t0cksn1per  (CLI)
-   │
-   ├─ recon.py   ── opens one browser, loads the Tock search page
-   │                waits for React to render the calendar
-   │                scrapes available months, days, and sample time slots
+V2 groups exact-time targets by calendar month and seating. Each group uses one tab. Time-window targets use individual tabs. Workers read the rendered calendar, select eligible dates and inspect visible seating cards. A per-task lock serializes checkout attempts. V2 can report checkout from navigation, a checkout heading or a visible hold timer.
 
-   │                returns a list of Task objects
-   │
-   └─ sniper.py  ── opens one browser per Task
-                    opens one tab per target day, all polling concurrently
-                    each tab polls on a randomised interval (default 30 s ± 10% jitter)
-                    each poll cycle:
-                      1. loads the search page (domcontentloaded)
-                      2. extracts __NEXT_DATA__ JSON (Next.js SSR data) for fast slot detection
-                      3. if no matching slots in window → return immediately (skips DOM wait)
-                      4. if matching slots found → fall through to DOM click flow
-                      5. if __NEXT_DATA__ unavailable → fall back to DOM scraping
-                    first tab to find + click a slot:
-                      1. sets a shared asyncio.Event → all other tabs stop
-                      2. verifies cart add succeeded (checkout URL / holding-time / confirmation text)
-                      3. fires notifications (console banner + desktop popup + bell)
-                      4. keeps the browser open for 10 min so you can finish checkout
-```
+V3 observes page changes in one tab and stores run state in a Chrome service worker and session storage. It checks visible cards in preference order. A visible countdown confirms a hold. If a search runs out of candidates, refreshes follow waits of 5, 10, 20 and then 30 seconds until the watch ends.
 
-**Anti-detection measures:**
+### What the speed tests measured
 
-- Non-headless Chrome by default (Cloudflare Turnstile is most aggressive in headless mode)
-- `--disable-blink-features=AutomationControlled` launch flag
-- `playwright-stealth` patches (`navigator.webdriver`, etc.) applied per page
-- Randomised poll delay with ± jitter
-- Realistic macOS Chrome User-Agent string
+In 200 ordinary simulated releases, median time to a visible hold timer was **244 ms for V3.3 and 391 ms for V2**, about 38% shorter for V3.3. V2 started at the first direct poll. V3 started at its scheduled deadline. The simulator used local pages and synthetic inventory. Live latency and competitive booking odds remain unknown.
 
----
+Across [1,000 paired scenarios](extension/stress-results.md), V3.3 passed 1,000 and V2 passed 916. V2 clicked in 34 cases with conflicting date or guest data and retried in 50 cases without checkout confirmation. Verify the selection and cart before switching runners. The test predates V3.4 multi-time matching.
 
 ## Environment variables
 
@@ -279,6 +273,7 @@ All optional. Set in your shell or a `.env` file (loaded manually — no `python
 
 | Variable              | Default                        | Description                                            |
 |-----------------------|--------------------------------|--------------------------------------------------------|
+| `TOCK_TRACE` | Unset | Append one JSON trace per V2 worker on exit |
 | `PLAYWRIGHT_HEADLESS` | `0`                            | Set to `1` for headless mode (CI / no display)         |
 | `CHROME_EXECUTABLE`   | Playwright's bundled Chromium  | Path to a custom Chrome binary                         |
 
@@ -291,7 +286,8 @@ All optional. Set in your shell or a `.env` file (loaded manually — no `python
 
 | Flag              | Description                                                        |
 |-------------------|--------------------------------------------------------------------|
-| `--target DATE EARLIEST LATEST SIZE` | Inline target (repeatable). Example: `--target 2026-03-14 "5:00 PM" "9:30 PM" 2` |
+| `--size N` | Party size for inline dates (default 2) |
+| `--target DATE EARLIEST LATEST SIZE` | Inline target (repeatable). Example: `--target 2027-03-14 "5:00 PM" "9:30 PM" 2` |
 | `--dates YYYY-MM-DD,YYYY-MM-DD` | Comma-separated compact date filter |
 | `--date-ranges YYYY-MM-DD:YYYY-MM-DD,...` | Comma-separated inclusive date ranges |
 | `--exact-times "H:MM AM/PM,H:MM AM/PM"` | Comma-separated deterministic exact start times |
@@ -300,9 +296,9 @@ All optional. Set in your shell or a `.env` file (loaded manually — no `python
 | `--config FILE`   | JSON config file from `recon`                                      |
 | `--interval SECONDS` | Poll interval in seconds (default: 30)                          |
 | `--max-duration MINUTES` | Stop after this many minutes (0 = unlimited)                |
-| `--monitor`       | Keep polling for cancellations/restocks instead of exiting after one pass |
+| `--monitor`       | Apply the monitoring deadline to cancellation or restock polling |
 | `--monitor-duration MINUTES` | Monitoring window in minutes (default: 15)            |
-| `--release-at HH:MM` | Start sniping at this local machine time                       |
+| `--release-at HH:MM` | Start today at this time. A past time starts immediately                       |
 | `--cdp-url URL`   | Advanced: connect to an existing Chrome/Chromium CDP endpoint     |
 | `--newly-released-only` | In launch mode, target only dates that appear after release |
 | `--timezone TZ`   | Optional advanced override for `--release-at`                      |
@@ -316,7 +312,7 @@ All optional. Set in your shell or a `.env` file (loaded manually — no `python
 
 ## Tests
 
-> These require the development setup (cloned repo + venv).
+For V3, see the [offline and live test instructions](extension/README.md#test). The V2 tests below use the development environment.
 
 ### Unit tests — fast, no browser, no network
 
@@ -329,9 +325,9 @@ venv/bin/pytest tests/ --ignore=tests/integration -v
 | `tests/test_models.py` | URL building, time-window parsing, JSON round-trip, date-range expansion |
 | `tests/test_main.py` | CLI parsing, inline task construction, runtime kwarg wiring |
 | `tests/test_recon.py` | `_parse_time`, `_time_str`, `_build_tasks`, forward-window month scanning, `__NEXT_DATA__` parsing |
-| `tests/test_sniper.py` | `DayWorker._try_time`, `_extract_next_data`, launch monitoring, worker cleanup, `_poll` pre-filter, cart verification, cookies |
+| `tests/test_sniper.py` | `DayWorker._try_time`, `_extract_next_data`, launch monitoring, worker cleanup, rendered calendar polling, cart verification, cookies |
 
-All Playwright interactions are replaced with `AsyncMock` — the suite runs in ~2 s.
+All Playwright interactions are replaced with `AsyncMock` — the unit tests run without contacting Tock.
 
 ---
 
@@ -339,7 +335,7 @@ All Playwright interactions are replaced with `AsyncMock` — the suite runs in 
 
 Two tests live under `tests/integration/`:
 
-#### Smoke test (`test_smoke.py`) — always passes when Tock is reachable
+#### Smoke test (`test_smoke.py`)
 
 Verifies that the browser can load a Tock search page, the calendar renders, and month headings are parseable. Does **not** click anything.
 
@@ -381,7 +377,7 @@ TEST_TOCK_SLUG=canlis TEST_TOCK_SIZE=2 venv/bin/pytest tests/integration/test_e2
 | 3 | `DayWorker._try_time()` clicks the first time slot in the acceptable window |
 | 4 | Asserts Tock's cart/checkout UI is visible on the page |
 
-The test does **not** complete checkout — Tock releases the cart hold automatically after ~10 minutes.
+This test can place a real temporary hold. It leaves final checkout to you. Follow the timer shown by Tock.
 
 **Run all integration tests together:**
 
@@ -394,6 +390,8 @@ PLAYWRIGHT_HEADLESS=0 venv/bin/pytest tests/integration/ -v -s
 ## Project layout
 
 ```
+extension/               ← V3.4 Chrome extension, build scripts and replay tests
+USAGE.md                 ← primary and backup workflow
 main.py                  ← unified CLI (recon / snipe / run)
 recon.py                 ← calendar scraper
 sniper.py                ← async concurrent slot-clicker
@@ -408,7 +406,7 @@ tests/
   test_sniper.py         ← unit: DayWorker logic (mocked Playwright)
   integration/
     conftest.py          ← browser / context / page fixtures + shared config
-    test_smoke.py        ← always-passing calendar-render check
+    test_smoke.py        ← calendar-render check
     test_e2e.py          ← full slot-click → cart assertion
 ```
 
@@ -416,7 +414,7 @@ tests/
 
 ## Logs
 
-Every run appends to `t0cksn1per.log` in the working directory alongside timestamped stdout output. Adjust the log level in `main.py` if you want quieter output.
+Every run appends to `t0cksn1per.log` in the working directory and writes diagnostic messages to stderr. Adjust the log level in `main.py` if you want quieter output.
 
 ---
 
