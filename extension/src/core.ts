@@ -4,6 +4,8 @@ export interface Plan {
   start: string
   end: string
   time: string
+  others?: string[]
+  experience?: string
   release: number
   later: boolean
   auto: boolean
@@ -20,6 +22,7 @@ export interface TraceEvent {
   reason?: string
 }
 export interface Run extends Plan {
+  matchedTime?: string
   events?: TraceEvent[]
   id: string
   tab: number
@@ -62,7 +65,7 @@ export function transition(r: Run, phase: Phase, day?: string, reason?:string, n
     result.auto = result.rejected.length < 2
     result.day = undefined
   }
-  if (phase === 'SELECTING') result.day = day
+  if (phase === 'SELECTING') { result.day = day; result.matchedTime = undefined }
   if (phase === 'OBSERVING' && r.phase === 'SELECTING' && r.day) {
     result.day = undefined
     result.tried = [...(r.tried ?? []),r.day]
@@ -77,6 +80,24 @@ export function transition(r: Run, phase: Phase, day?: string, reason?:string, n
   result.history = [...(r.history ?? []), {at:now,phase,detail:reason ?? result.day ?? ''}].slice(-100)
   return result
 }
+const validTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+export function parseOthers(first:string, input:string) {
+  if (!input.trim()) return []
+  const times = input.split(',').map(part=>{
+    const value = part.trim()
+    if (validTime.test(value)) return value
+    const parsed = clock(value)
+    if (!parsed) throw Error('Use comma-separated times like 6:00 PM, 19:30.')
+    return parsed
+  })
+  return [...new Set(times)].filter(t=>t!==first)
+}
+export const preferences = (p:Plan) => [p.time,...(p.others ?? [])]
+export function experienceMatches(name:string | undefined, label:string | null, time:string) {
+  if (!name) return true
+  const match = label?.trim().match(/^book (.+) at (\d{1,2}:\d\d\s*[ap]m)$/i)
+  return !!match && clock(match[2]) === time && match[1].trim().toLowerCase() === name.trim().toLowerCase()
+}
 export function validate(p: Plan) {
   if (p.minutes !== undefined && ![5,10,15,30,60].includes(p.minutes)) throw Error('Invalid duration')
   if (!/^[a-z0-9_-]+$/i.test(p.slug) || !Number.isInteger(p.size) || p.size < 1 || p.size > 99)
@@ -84,7 +105,7 @@ export function validate(p: Plan) {
   if (![p.start,p.end].every(d => /^\d{4}-\d\d-\d\d$/.test(d) && new Date(d).toISOString().startsWith(d))
       || p.start > p.end || p.start.slice(0,7) !== p.end.slice(0,7))
     throw Error('Choose an ordered range within one month.')
-  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(p.time) || !Number.isFinite(p.release) || (!p.immediate && p.release <= Date.now()))
+  if (!preferences(p).every(t=>validTime.test(t)) || !Number.isFinite(p.release) || (!p.immediate && p.release <= Date.now()))
     throw Error('Choose a seating and a future release.')
 }
 export function choose(p: Plan, days: string[]) {

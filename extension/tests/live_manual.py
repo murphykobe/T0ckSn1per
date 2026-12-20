@@ -40,6 +40,12 @@ async def main():
                     phase:'OBSERVING',start:slug==='taneda'?'2027-01-06':'2027-01-'+day,end:'2027-01-'+day,time,auto:false,
                     release:Date.now(),changed:Date.now(),later:true}})
                 }""",[slug,day,time])
+                if slug=='surrell':
+                    await worker.evaluate('''async()=>{
+                      const {run}=await chrome.storage.session.get('run')
+                      await chrome.storage.session.set({run:{...run,time:'17:30',others:['18:45','19:00'],
+                        experience:'Surrell Full Tasting Menu Experience'}})
+                    }''')
                 response=await page.goto(f'https://www.exploretock.com/{slug}/search?size=3&date=2027-01-15&time=17%3A30',wait_until='domcontentloaded')
                 print(slug, response.status)
                 assert response.status == 200, response.status
@@ -49,6 +55,8 @@ async def main():
                     if run["phase"] in ("MATCHED","REVIEW") or (run["phase"]=="RESTOCK" and run.get("cycles")):
                         break
                 print(slug,"v3",run["phase"],run.get("day"),run.get("cycles"),run.get("reason"))
+                if hit:
+                    assert run.get('matchedTime')==time
                 assert not run['auto'] and all(e['event']!='BOOK_CLICKED' for e in run.get('events',[]))
                 assert (hit and run['phase']=='MATCHED' and run["day"]==v2.target.date) or (
                     not hit and run['phase']=='RESTOCK' and run.get('cycles')), slug

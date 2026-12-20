@@ -1,5 +1,5 @@
 import { scheduleDefaults } from './defaults.js'
-import { validate, type Plan, type Run } from './core.js'
+import { validate, parseOthers, type Plan, type Run } from './core.js'
 const form = document.querySelector('form')!
 const note = document.querySelector('#note')!
 const submit = document.querySelector('button')!
@@ -24,6 +24,8 @@ if (slug || active) {
   }
   if (plan) {
     for (const k of ['size','time'] as const) field(k).value = String(plan[k])
+    field('others').value = plan.others?.join(', ') ?? ''
+    field('experience').value = plan.experience ?? ''
     field('order').value = plan.later ? 'later':'earlier'
     field('mode').value = plan.immediate ? 'now' : 'launch'
     field('minutes').value = String(plan.minutes ?? 15)
@@ -60,7 +62,7 @@ function render(run:Run) {
   field('auto').checked = run.auto
   submit.textContent = 'Stop assistant'
   const refresh = run.refreshAt ? 'Next check ' + new Date(run.refreshAt).toLocaleTimeString() : ''
-  note.textContent = [run.reason,run.day,refresh,'Refreshes ' + (run.cycles ?? 0)].filter(Boolean).join(' · ')
+  note.textContent = [run.reason,run.day,run.matchedTime,refresh,'Refreshes ' + (run.cycles ?? 0)].filter(Boolean).join(' · ')
 }
 if (run) render(run)
 chrome.storage.onChanged.addListener((changes,area) => {
@@ -74,6 +76,7 @@ form.onsubmit = async event => {
   submit.disabled = true
   try {
     const p: Plan = {slug,size:+field('size').value,start:field('start').value,end:field('end').value,
+      others:parseOthers(field('time').value,field('others').value),experience:field('experience').value.trim(),
       time:field('time').value,later:field('order').value==='later',auto:field('auto').checked,
       immediate:field('mode').value==='now',minutes:+field('minutes').value,
       release:field('mode').value==='now' ? Date.now() : new Date(field('release').value).getTime()}

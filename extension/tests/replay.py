@@ -98,6 +98,30 @@ async def main():
             assert run['cycles']==1 and run['phase']=='MATCHED'
             assert await page.evaluate('Number(localStorage.clicks||0)')==1
             print("PASS return to listing during restock")
+            # Synthetic offerings deliberately put the lower priority card first.
+            await worker.evaluate("chrome.storage.session.clear()")
+            await page.evaluate("localStorage.clear()")
+            html = HTML.replace("document.querySelector('section').hidden=false",
+                                "document.querySelectorAll('section').forEach(x=>x.hidden=false)")
+            first = html[html.index("<section"):html.index("<aside")]
+            def card(name, time):
+                return first.replace("5:30 PM",time).replace("<button ",f'<button aria-label="Book {name} at {time}" ').replace(
+                    'onclick="localStorage.clicks',f'onclick="localStorage.chosen=\'{name} {time}\';localStorage.clicks')
+            html = html.replace(first,card("Dining Room","6:00 PM")+card("Private Dining Room","5:30 PM")+card("Dining Room","7:30 PM"))
+            await ctx.route("https://**/*",lambda route:route.fulfill(content_type="text/html",body=html))
+            popup = await ctx.new_page()
+            await page.bring_to_front()
+            await popup.goto(url)
+            await popup.fill("[name=others]", "7:30 PM, 18:00")
+            await popup.fill("[name=experience]", "Dining Room")
+            await popup.check("[name=auto]")
+            await popup.get_by_text('Start restock watch').click()
+            await page.get_by_text("Hold timer detected",exact=False).wait_for(timeout=6000)
+            run=await worker.evaluate("async()=> (await chrome.storage.session.get('run')).run")
+            assert run['matchedTime']=='19:30'
+            assert await page.evaluate("localStorage.chosen")=="Dining Room 7:30 PM"
+            assert await page.evaluate("localStorage.clicks")=="1"
+            print("PASS ordered times and exact experience")
             await ctx.close()
 
 asyncio.run(main())

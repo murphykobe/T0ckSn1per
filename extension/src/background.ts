@@ -1,6 +1,6 @@
-import { transition, validate, search, type Run, type Plan, type Phase, type TraceEvent } from './core.js'
+import { preferences, transition, validate, search, type Run, type Plan, type Phase, type TraceEvent } from './core.js'
 
-type Request = { events?: TraceEvent[], op: 'trace' | 'get' | 'arm' | 'step' | 'stop', tab: number, plan: Plan, id: string, phase: Phase, day?: string, reason?: string }
+type Request = { matchedTime?:string, events?: TraceEvent[], op: 'trace' | 'get' | 'arm' | 'step' | 'stop', tab: number, plan: Plan, id: string, phase: Phase, day?: string, reason?: string }
 async function handle(m: Request, tab?: number) {
   const r = (await chrome.storage.session.get('run')).run as Run | undefined
   if (m.op === 'get') return tab === undefined || tab === r?.tab ? r : null
@@ -18,6 +18,10 @@ async function handle(m: Request, tab?: number) {
       run = {...r}
     } else run = transition(r, m.op === 'stop' ? 'STOPPED' : m.phase, m.day, m.reason)
   }
+  if (m.op === 'step' && m.phase === 'MATCHED' && run.phase === 'MATCHED') {
+    if (!m.matchedTime || !preferences(run).includes(m.matchedTime)) throw Error('Unexpected seating')
+    run.matchedTime = m.matchedTime
+  }
   const navigating = (m.op === 'arm' && run.immediate) ||
     (m.op === 'step' && (r?.phase === 'ARMED' || r?.phase === 'RESTOCK') && run.phase === 'OBSERVING')
   const events = [...(run.events ?? []), ...(m.events ?? [])]
@@ -26,7 +30,7 @@ async function handle(m: Request, tab?: number) {
     events.push({at:run.changed,event:'SEARCH_STARTED'})
   } else if (m.op !== 'trace') {
     const names:Partial<Record<Phase,string>> = {MATCHED:'SLOT_MATCHED',HELD:'HOLD_CONFIRMED'}
-    events.push({at:run.changed,event:names[run.phase] ?? run.phase,day:run.day,time:run.phase === 'MATCHED' ? run.time : undefined,reason:run.reason})
+    events.push({at:run.changed,event:names[run.phase] ?? run.phase,day:run.day,time:run.matchedTime,reason:run.reason})
   }
   run.events = events.slice(-500)
   await chrome.storage.session.set({run})

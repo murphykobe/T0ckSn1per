@@ -1,4 +1,4 @@
-# T0ckSn1per V3.3 · Chrome preview
+# T0ckSn1per V3.4 · Chrome preview
 
 An independent Manifest V3 extension for one Tock restaurant tab. Preferences stay in Chrome. No Python service, remote debugging or credentials are required at runtime.
 
@@ -9,11 +9,17 @@ From this directory with a current Node.js LTS and npm, run `npm ci` and `npm ru
 ## First run
 
 1. Open the restaurant on `https://www.exploretock.com`. Check the restaurant name in the toolbar popup.
-2. Choose guest count, exact seating in restaurant time, and a date range within one calendar month. Choose **At release** for a scheduled launch in the displayed timezone or **Restock now** for immediate monitoring. Set the watch duration to 5, 10, 15 (default), 30 or 60 minutes.
+2. Choose guest count, preferred seating in restaurant time, and a date range within one calendar month. Choose **At release** for a scheduled launch in the displayed timezone or **Restock now** for immediate monitoring. Set the watch duration to 5, 10, 15 (default), 30 or 60 minutes.
 3. Keep **Click Book** unchecked for manual handoff. Arming opens the search in the same tab. Keep it visible and your machine awake.
 4. For a scheduled launch, the assistant refreshes the search at release. Both modes inspect enabled dates in preference order and allow four seconds for a unique matching seating before checking alternatives. When an exact Book button stays disabled for 150 ms and another candidate exists, the assistant moves on early. Dates marked “no availability” are skipped.
 5. If there are no candidates left, **RESTOCK** watches for changes while counting down to another page load. Consecutive waits are 5, 10, 20, then 30 seconds until the original deadline. These are application defaults, not Tock-approved rate limits. A fresh search resets the skipped dates. The assistant pauses on page-level HTTP errors, recognized verification pages, missing calendars or inconsistent guest counts. It cannot see every background request error.
 6. Review the date, time, party, experience, price and terms before paying yourself. **Stop assistant** ends observation without canceling a cart. Stop before rearming. The popup shows the last 100 transitions for the current or most recently stopped run in this browser session.
+
+### Multiple seatings
+
+Enter your first choice and optional comma-separated backups such as `6:00 PM, 19:30`. Dates take priority. On each date the assistant checks the currently visible seating cards in your preferred time order. Tock's search URL uses the first choice. Times omitted from the returned cards cannot be matched. After a confirmed rejection, the next attempt still uses a different date.
+
+Leave **Exact experience** blank to allow any menu. To restrict it, enter the complete experience name as shown on the Book button's accessible label, for example `Surrell Full Tasting Menu Experience`. An unrecognized label cannot match a requested experience. Use manual mode to verify new restaurants before enabling automatic clicks.
 
 ### After Book
 

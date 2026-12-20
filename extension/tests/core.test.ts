@@ -123,3 +123,17 @@ test('keep future preferences, trim past dates and leave active runs intact',()=
   expect(scheduleDefaults(new Date(2027,1,1,10,15).getTime(),plan)).toEqual({
     start:'2027-02-01',end:'2027-02-01',release:'2027-02-01T11:00'})
 })
+
+import { parseOthers, experienceMatches } from '../src/core'
+test('ordered exact backups deduplicate and reject unclear times',()=>{
+  expect(parseOthers('17:30','7:30 pm, 18:00, 5:30 PM, 19:30')).toEqual(['19:30','18:00'])
+  expect(parseOthers('17:30','')).toEqual([])
+  expect(()=>parseOthers('17:30','19:30, 7')).toThrow()
+  expect(()=>validate({...r,others:['24:00']})).toThrow()
+})
+test('an experience filter requires an exact name and matching time',()=>{
+  expect(experienceMatches('Dining Room','Book Dining Room at 6:30 PM','18:30')).toBe(true)
+  expect(experienceMatches('Dining Room','Book Private Dining Room at 6:30 PM','18:30')).toBe(false)
+  expect(experienceMatches('Dining Room',null,'18:30')).toBe(false)
+  expect(experienceMatches('Dining Room','Book Dining Room at 6:30 PM','17:30')).toBe(false)
+})

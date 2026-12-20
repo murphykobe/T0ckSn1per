@@ -1,4 +1,4 @@
-import { choose, clock, matches, searchContext, endTime, unavailableAlert, type Run, type Phase, type TraceEvent } from './core.js'
+import { preferences, experienceMatches, choose, clock, matches, searchContext, endTime, unavailableAlert, type Run, type Phase, type TraceEvent } from './core.js'
 
 const visible = (el: HTMLElement) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible'
 const days = () => Array.from(document.querySelectorAll<HTMLButtonElement>(
@@ -14,12 +14,18 @@ function button(r: Run) {
   const selected = days().find(b => b.classList.contains('is-selected'))
   if (selected?.ariaLabel !== r.day) return
   const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="search-result"]')).filter(visible)
-  const candidates = cards.filter(c => clock(c.querySelector<HTMLElement>('[data-testid="search-result-time"]')?.innerText ?? '') === r.time)
-  if (candidates.length > 1) return null
-  if (!candidates.length) return
-  const b = candidates[0].querySelector<HTMLButtonElement>('button[data-testid="booking-card-button"]')
-  if (b && visible(b) && /^book( now)?$/i.test(b.innerText.trim()))
-    return b.matches(':disabled') || b.getAttribute('aria-disabled') === 'true' ? 'disabled' : b
+  let disabled = false
+  for (const time of preferences(r)) {
+    const candidates = cards.filter(c =>
+      clock(c.querySelector<HTMLElement>('[data-testid="search-result-time"]')?.innerText ?? '') === time &&
+      experienceMatches(r.experience,c.querySelector('button[data-testid="booking-card-button"]')?.ariaLabel ?? null,time))
+    if (candidates.length > 1) return null
+    const b = candidates[0]?.querySelector<HTMLButtonElement>('button[data-testid="booking-card-button"]')
+    if (!b || !visible(b) || !/^book( now)?$/i.test(b.innerText.trim())) continue
+    if (b.matches(':disabled') || b.getAttribute('aria-disabled') === 'true') disabled = true
+    else return {element:b,time}
+  }
+  return disabled ? 'disabled' : undefined
 }
 
 async function start() {
@@ -50,8 +56,8 @@ async function start() {
     if (run.rejected?.length && !run.auto) text = 'Manual only · ' + text
     if (strip.textContent !== text) strip.textContent = text
   }
-  async function step(phase:Phase, day?:string, reason?:string) {
-    const result = await chrome.runtime.sendMessage({op:'step',id:run.id,phase,day,reason,events:pending.splice(0)})
+  async function step(phase:Phase, day?:string, reason?:string, matchedTime?:string) {
+    const result = await chrome.runtime.sendMessage({op:'step',id:run.id,phase,day,reason,matchedTime,events:pending.splice(0)})
     if (result.error || stopped) throw Error('Run interrupted')
     run = result.run
     if (run.phase === 'REVIEW') {
@@ -87,7 +93,7 @@ async function start() {
       if (['HELD','REVIEW','MATCHED'].includes(run.phase)) {
         pause()
         show(run.phase === 'HELD' ? 'Hold timer detected · Finish checkout' :
-             run.phase === 'MATCHED' ? 'Match · ' + run.day + ' · Review and book manually' : 'Automation paused · ' + (run.reason ?? 'Check the page'))
+             run.phase === 'MATCHED' ? 'Match · ' + run.day + ' · ' + run.matchedTime + ' · Review and book manually' : 'Automation paused · ' + (run.reason ?? 'Check the page'))
         return
       }
       const review = (why:string) => step('REVIEW',undefined,why)
@@ -196,16 +202,18 @@ async function start() {
         if (book === null) return await review('Multiple matching offerings · Choose manually')
         if (!book) return
         if (new URL(location.href).searchParams.get('date') !== run.day && run.auto) return
-        await step('MATCHED')
+        await step('MATCHED',undefined,undefined,book.time)
         if (run.auto) {
           await step('PENDING')
-          if (new URL(location.href).searchParams.get('date') !== run.day || button(run) !== book) { await step('REVIEW'); return }
+          const current = button(run)
+          if (new URL(location.href).searchParams.get('date') !== run.day || !current || current === 'disabled' ||
+              current.element !== book.element || current.time !== book.time) return await review('Seating changed before Book')
           if (hasHold()) return await review('Existing cart · Check Tock')
           if (stopped || Date.now() >= endTime(run)) return await review('Stopped before Book')
           beforeBook = new Set(alerts())
-          book.click()
+          book.element.click()
           void chrome.runtime.sendMessage({op:'trace',id:run.id,
-            events:[{at:Date.now(),event:'BOOK_CLICKED',day:run.day}]}).catch(()=>{})
+            events:[{at:Date.now(),event:'BOOK_CLICKED',day:run.day,time:book.time}]}).catch(()=>{})
         }
         queueMicrotask(() => void tick())
       }

@@ -25,3 +25,7 @@ details{margin-top:10px;font-size:12px}
 summary{cursor:pointer;font-weight:600}
 ol{padding:0;list-style:none;font:11px/1.6 ui-monospace,monospace;max-height:150px;overflow:auto}
 [hidden]{display:none}
+
+.row.schedule{grid-template-columns:76px 1fr}
+input:not([type=checkbox]),select{font-size:13px;height:34px;padding:6px}
+fieldset{gap:7px}
