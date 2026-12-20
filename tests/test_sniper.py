@@ -1181,3 +1181,31 @@ def test_exact_time_normalization():
     target = Target("2027-01-31", "5:30 PM", "5:30 PM", "5:30 PM")
     assert target.matches_time("05:30\u202fpm")
     assert not target.matches_time("05:30 AM")
+
+
+@pytest.mark.asyncio
+async def test_trace_export(task, target, tmp_path, monkeypatch):
+    import json
+    path = tmp_path / "worker.jsonl"
+    monkeypatch.setenv("TOCK_TRACE", str(path))
+    worker = DayWorker(task, target, _make_page([]), asyncio.Event())
+    worker._poll = AsyncMock(return_value=True)
+    await worker.run()
+    data = json.loads(path.read_text())
+    assert set(data) == {"runner", "slug", "size", "events"}
+    assert data["events"][0]["event"] == "RELEASE_TRIGGERED"
+    assert data["size"] == 2
+    for _ in range(600):
+        worker._record("RESTOCK")
+    assert len(worker.trace) == 500
+
+
+@pytest.mark.asyncio
+async def test_checkout_navigation_is_not_a_timer(task, target):
+    page = _make_page([])
+    page.wait_for_url = AsyncMock(return_value=None)
+    from playwright.async_api import TimeoutError as PWTimeout
+    page.wait_for_selector = AsyncMock(side_effect=PWTimeout("no timer"))
+    worker = DayWorker(task, target, page, asyncio.Event())
+    assert await worker._confirm_checkout()
+    assert worker.trace[-1]["event"] == "CHECKOUT_REACHED"

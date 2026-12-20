@@ -1,0 +1,5 @@
+node_modules/
+dist/
+dist-preview.png
+parity-report.json
+stress-report.json

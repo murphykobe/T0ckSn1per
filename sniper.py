@@ -6,6 +6,9 @@ checkout attempts. The coordinator keeps the winning tab open for manual payment
 
 import asyncio
 import logging
+import json
+import time
+from collections import deque
 import os
 import random
 import re
@@ -411,6 +414,21 @@ class DayWorker:
         self.prompt_login = prompt_login
         self.checkout_url: Optional[str] = None
         self.matched_time: Optional[str] = None
+        self.trace = deque(maxlen=500)
+
+    def _record(self, event, **fields):
+        self.trace.append(dict(at=time.time_ns() // 1_000_000, event=event, **fields))
+
+    def _export_trace(self):
+        path = os.getenv("TOCK_TRACE")
+        if path:
+            try:
+                with open(path, "a", encoding="utf-8") as out:
+                    print(json.dumps(dict(runner="v2", slug=self.task.url if re.fullmatch(r"[a-zA-Z0-9_-]+", self.task.url) else None,
+                                          size=int(self.task.size),
+                                          events=list(self.trace))), file=out)
+            except (OSError, ValueError) as exc:
+                log.warning("Trace export failed: %s", exc)
 
     async def _wait_for_selector_until_stop(
         self,
@@ -439,7 +457,7 @@ class DayWorker:
         """Wait briefly for the specific target day button to render/enabled."""
         selector = (
             f"button[data-testid='consumer-calendar-day']"
-            f"[aria-label='{self.target.date}'][aria-disabled='false']:not(.is-out-of-month):visible"
+            f"[aria-label='{self.target.date}'][aria-disabled='false']:enabled:not(.is-out-of-month):visible"
         )
         deadline = asyncio.get_running_loop().time() + (timeout_ms / 1000)
         while not self.found_event.is_set():
@@ -459,11 +477,13 @@ class DayWorker:
             self.task.url, self.target.date,
             self.task.size, self.target.earliest_time, self.target.latest_time,
         )
+        self._record("RELEASE_TRIGGERED")
         try:
             while not self.found_event.is_set():
                 if await self._poll():
                     self.found_event.set()
                     break
+                self._record("RESTOCK")
                 # Sleep between polls (not before the first one)
                 jitter = random.uniform(
                     -min(self.interval * 0.1, 2.0),
@@ -478,6 +498,8 @@ class DayWorker:
             pass
         except Exception as exc:
             log.error("[%s/%s] Unexpected error: %s", self.task.url, self.target.date, exc)
+        finally:
+            self._export_trace()
 
     # ── Poll cycle ────────────────────────────────────────────────────────────
 
@@ -491,6 +513,7 @@ class DayWorker:
     async def _poll(self) -> bool:
         """Load search page and look for an available slot on self.target.date."""
         try:
+            self._record("SEARCH_STARTED")
             started = asyncio.get_running_loop().time()
             response = await self.page.goto(
                 self.target.search_url(self.task.url, self.task.size),
@@ -498,6 +521,7 @@ class DayWorker:
                 timeout=PAGE_LOAD_TIMEOUT,
             )
         except PWTimeout:
+            self._record("PAGE_TIMEOUT")
             log.debug("[%s/%s] Page timeout, retrying", self.task.url, self.target.date)
             return False
         except Exception as e:
@@ -505,6 +529,7 @@ class DayWorker:
             return False
 
         if response and response.status in (403, 429):
+            self._record("ACCESS_ERROR", status=response.status)
             log.warning("HTTP %s. Check Chrome for verification. Pausing for one minute.", response.status)
             await asyncio.sleep(60)
             return False
@@ -519,25 +544,29 @@ class DayWorker:
             if not calendar_ready:
                 return False
         except PWTimeout:
+            self._record("CALENDAR_TIMEOUT")
             log.warning("[%s/%s] Calendar selector timeout, retrying", self.task.url, self.target.date)
             return False
         except Exception as e:
             log.warning("[%s/%s] Calendar load error: %s", self.task.url, self.target.date, e)
             return False
 
+        self._record("CALENDAR_READY")
         log.info("[%s] Calendar ready in %.3fs", self.task.url,
                  asyncio.get_running_loop().time() - started)
         if len(self.calendar_targets) > 1:
             # One calendar contains all service days for this month and sitting.
             selector = ("button[data-testid='consumer-calendar-day'][aria-disabled='false']"
-                        ":not(.is-out-of-month):visible")
+                        ":enabled:not(.is-out-of-month):visible")
             try:
                 await self.page.wait_for_selector(selector, timeout=1500)
             except PWTimeout:
+                self._record("NO_ENABLED_DAYS")
                 log.info("[%s] No enabled days yet", self.task.url)
                 return False
             available = set(await self.page.eval_on_selector_all(
                 selector, "buttons => buttons.map(b => b.getAttribute('aria-label'))"))
+            self._record("AVAILABLE_DATES", dates=sorted(d for d in available if d and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)))
             candidate = next((t for t in self.calendar_targets if t.date in available), None)
             if not candidate:
                 log.info("[%s] No eligible date among %d enabled days", self.task.url, len(available))
@@ -559,6 +588,7 @@ class DayWorker:
                     await self.page.wait_for_selector(
                         f"button.is-selected[aria-label='{self.target.date}']:not(.is-out-of-month)",
                         timeout=2000)
+                self._record("DATE_SELECTED", day=self.target.date)
                 return await self._try_time()
             log.debug("[%s/%s] Day %s not available", self.task.url, self.target.date, self.target.date)
         except Exception as e:
@@ -610,13 +640,17 @@ class DayWorker:
                 async with self.checkout_lock:
                     if self.found_event.is_set():
                         return False
+                    self._record("SLOT_MATCHED", day=self.target.date,
+                                 time=time_text if re.fullmatch(r"\d{1,2}:\d{2}\s[AP]M", time_text, re.I) else None)
                     self.matched_time = time_text
                     if self.dry_run:
                         self.checkout_url = "(dry-run)"
                     else:
                         log.info("[%s/%s] Clicking slot %s", self.task.url, self.target.date, time_text)
                         await book_btn.click(timeout=3000)
+                        self._record("BOOK_CLICKED", day=self.target.date)
                         if not await self._confirm_checkout():
+                            self._record("UNCONFIRMED")
                             log.warning("[%s/%s] Checkout unconfirmed for %s",
                                         self.task.url, self.target.date, time_text)
                             return False
@@ -631,16 +665,21 @@ class DayWorker:
 
     async def _confirm_checkout(self) -> bool:
         """A visible hold can appear without a navigation."""
+        async def visible(selector, event):
+            await self.page.wait_for_selector(selector, timeout=8000)
+            return event
+
         checks = [
             asyncio.create_task(self.page.wait_for_url(
                 "**/checkout/**", wait_until="commit", timeout=8000)),
-            asyncio.create_task(self.page.wait_for_selector(
-                "[data-testid='holding-time'], :text-is('Complete your reservation')", timeout=8000)),
+            asyncio.create_task(visible("[data-testid='holding-time']", "HOLD_CONFIRMED")),
+            asyncio.create_task(visible(":text-is('Complete your reservation')", "CHECKOUT_REACHED")),
         ]
         try:
             for check in asyncio.as_completed(checks):
                 try:
-                    await check
+                    event = await check or "CHECKOUT_REACHED"
+                    self._record(event, day=self.target.date)
                     return True
                 except PWTimeout:
                     continue
